@@ -293,8 +293,27 @@ export default function BishopricAgendaBuilder({ api, week }) {
       const data = await res.json();
       if (data?.summary) summary = data.summary;
     } catch { /* fall back to raw text */ }
-    setRoundTableItems(prev => [...prev, { id: Date.now().toString(), title: summary, raisedBy: item.fromName, category: "ward-matter", notes: item.body }]);
-    showToast("Added to Round Table"); load();
+    const newItem = { id: Date.now().toString(), title: summary, raisedBy: item.fromName, category: "ward-matter", notes: item.body };
+    const updatedRoundTableItems = [...(target.agendaData?.roundTableItems || roundTableItems), newItem];
+    setRoundTableItems(updatedRoundTableItems);
+
+    // Persist immediately — this must not depend on a later manual Save,
+    // since the inbox item is already marked "routed" server-side above
+    // and would otherwise be lost if the component unmounts first.
+    const agendaData = { openingPrayer, spiritualThought, minutesNotes, calendarNotes, closingPrayer, roundTableItems: updatedRoundTableItems };
+    const updatedAgenda = { ...target, agendaData };
+    try {
+      await fetch(`${api}/api/bishopric/agendas/${target.id}`, {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(updatedAgenda),
+      });
+      setSelected(updatedAgenda);
+      setAgendas(prev => prev.map(a => a.id === updatedAgenda.id ? updatedAgenda : a));
+      showToast("Added to Round Table");
+    } catch {
+      showToast("Added locally, but failed to save — try Save before leaving this page");
+    }
+    load();
   };
 
   const dismissInboxItem = async (item) => {
