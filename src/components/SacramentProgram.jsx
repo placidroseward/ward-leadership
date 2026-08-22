@@ -686,15 +686,7 @@ export default function SacramentProgram({ api }) {
       }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
           <div className="label" style={{ margin: 0 }}>Sundays</div>
-          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-            <button className="btn btn-ghost" style={{ fontSize: 9, padding: "2px 6px" }} onClick={fetchData} title="Refresh">↺</button>
-            <button onClick={() => setDrawerOpen(false)} title="Collapse date list" aria-label="Collapse date list" style={{
-              display: "flex", alignItems: "center", justifyContent: "center",
-              width: 32, height: 32, borderRadius: "var(--radius)",
-              background: "var(--surface3)", border: "1px solid var(--border)",
-              color: "var(--text)", fontSize: 16, cursor: "pointer", flexShrink: 0,
-            }}>‹</button>
-          </div>
+          <button className="btn btn-ghost" style={{ fontSize: 9, padding: "2px 6px" }} onClick={fetchData} title="Refresh">↺</button>
         </div>
         <a href={SHEETS_EDIT_URL} target="_blank" rel="noreferrer"
           style={{ display: "block", fontSize: 9, color: "var(--gold)", textDecoration: "none", marginBottom: 10 }}>
@@ -736,14 +728,6 @@ export default function SacramentProgram({ api }) {
           {/* Toolbar */}
           <div style={{ padding: "12px 24px", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", justifyContent: "space-between", background: "var(--surface)", flexShrink: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              {!drawerOpen && (
-                <button onClick={() => setDrawerOpen(true)} title="Show date list" aria-label="Show date list" style={{
-                  display: "flex", alignItems: "center", justifyContent: "center",
-                  width: 36, height: 36, borderRadius: "var(--radius)",
-                  background: "var(--surface3)", border: "1px solid var(--border)",
-                  color: "var(--gold)", fontSize: 18, cursor: "pointer", flexShrink: 0,
-                }}>›</button>
-              )}
               <div>
                 <div style={{ fontFamily: "var(--font-display)", fontSize: 18, color: "var(--text)" }}>{formatDate(selected["__date"])}</div>
                 {fast && <div style={{ fontSize: 11, color: "var(--gold)", marginTop: 2 }}>Fast &amp; Testimony Meeting</div>}
@@ -899,6 +883,23 @@ export default function SacramentProgram({ api }) {
           </div>
         </div>
       )}
+
+      {/* Floating drawer toggle — fixed in place so it stays reachable no
+          matter how far down the program (or the date list) is scrolled,
+          instead of living inside content that scrolls out of view. */}
+      <button
+        onClick={() => setDrawerOpen(o => !o)}
+        title={drawerOpen ? "Collapse date list" : "Show date list"}
+        aria-label={drawerOpen ? "Collapse date list" : "Show date list"}
+        style={{
+          position: "fixed", bottom: 88, right: 20, zIndex: 60,
+          display: "flex", alignItems: "center", justifyContent: "center",
+          width: 48, height: 48, borderRadius: "50%",
+          background: "var(--gold)", border: "1px solid var(--gold-dim)",
+          color: "var(--bg)", fontSize: 20, cursor: "pointer",
+          boxShadow: "0 2px 10px rgba(0,0,0,0.35)",
+        }}
+      >{drawerOpen ? "‹" : "›"}</button>
     </div>
   );
 }
