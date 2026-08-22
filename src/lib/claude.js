@@ -412,21 +412,28 @@ Return only valid JSON:
 }
 
 // Parses a GroupMe message intended for the Sacrament Meeting program and
-// returns structured edits. Only touches announcements and ward business —
-// never music, opening, sacrament, or closing sections.
+// returns structured edits. Only touches announcements, ward business, new
+// members/conducting, and sustainings/releasings/deferrals — never music,
+// opening, sacrament, or closing sections.
 export async function parseSacramentEdit({ body, fromName }) {
   const prompt = `You are helping an Executive Secretary update a Sacrament Meeting program based on a message from a bishopric member.
 
 Message from ${fromName}: "${body}"
 
 Extract any program changes from this message. You may ONLY update these fields:
+
 - announcements: array of announcement strings to add (or empty array)
 - removeAnnouncements: array of announcement strings to remove (or empty array)
 - newMembers: array of new member names to add (or empty array)
-- releasings: array of "Name — Calling" strings to add (or empty array)
-- sustainings: array of "Name — Calling" strings to add (or empty array)
-- otherBusiness: array of other ward business item strings to add (or empty array)
+- otherBusiness: array of Ward Business item strings to add (or empty array). Use this specifically when the message signals "ward business" (e.g. "ward business:", "add to ward business", "this is ward business") or is clearly ward business rather than an announcement, a sustaining, or a releasing.
 - conducting: name of who is conducting (or null — only if explicitly changed)
+- sustainings: array of objects for people being called and sustained to a calling: { "name": "Full Name", "calling": "the calling, or null if not stated", "title": "Brother" | "Sister" | null }. Trigger on phrases like "accepted the calling", "was called as", "sustain [name]". If a name is mentioned as being sustained but no specific calling is stated, still include them with "calling": null — do not skip them.
+- releasings: array of objects for people being released from a calling, same shape as sustainings: { "name": "Full Name", "calling": "the calling, or null if not stated", "title": "Brother" | "Sister" | null }. Trigger on phrases like "was released from", "release [name]", "no longer serving as". If no specific calling is stated, still include them with "calling": null.
+- deferrals: array of objects requesting to HOLD OFF on an already-known sustaining or releasing for a number of weeks, e.g. "hold off on Jane's calling for 3 weeks", "don't put John on the program for 2 weeks": { "name": "Full Name", "weeks": <integer>, "type": "sustaining" | "releasing" | null }. Use "type": null when the message doesn't say which. Only extract a deferral when a specific number of weeks is given.
+
+Only set "title" when the message states or clearly implies it (e.g. "Brother Smith", "Sister Jones"); otherwise use null.
+
+A single message can contain more than one kind of update at once (e.g. an announcement AND a sustaining, or a sustaining AND a deferral for that same person). Extract everything present; leave everything else as an empty array or null.
 
 Do NOT extract anything about music, hymns, organist, opening prayer, sacrament, closing prayer, or speakers. Those are read-only.
 
@@ -435,23 +442,35 @@ Return only valid JSON:
   "announcements": [],
   "removeAnnouncements": [],
   "newMembers": [],
-  "releasings": [],
-  "sustainings": [],
   "otherBusiness": [],
-  "conducting": null
+  "conducting": null,
+  "sustainings": [],
+  "releasings": [],
+  "deferrals": []
 }`;
 
   const response = await getClient().messages.create({
     model: "claude-sonnet-4-20250514",
-    max_tokens: 400,
+    max_tokens: 700,
     messages: [{ role: "user", content: prompt }],
   });
 
   const text = response.content[0]?.text || "{}";
   const clean = text.replace(/```json|```/g, "").trim();
+  const empty = { announcements: [], removeAnnouncements: [], newMembers: [], otherBusiness: [], conducting: null, sustainings: [], releasings: [], deferrals: [] };
   try {
-    return JSON.parse(clean);
+    const parsed = JSON.parse(clean);
+    return {
+      announcements: Array.isArray(parsed.announcements) ? parsed.announcements.filter(a => typeof a === "string") : [],
+      removeAnnouncements: Array.isArray(parsed.removeAnnouncements) ? parsed.removeAnnouncements.filter(a => typeof a === "string") : [],
+      newMembers: Array.isArray(parsed.newMembers) ? parsed.newMembers.filter(a => typeof a === "string") : [],
+      otherBusiness: Array.isArray(parsed.otherBusiness) ? parsed.otherBusiness.filter(a => typeof a === "string") : [],
+      conducting: typeof parsed.conducting === "string" ? parsed.conducting : null,
+      sustainings: Array.isArray(parsed.sustainings) ? parsed.sustainings.filter(s => s && typeof s.name === "string" && s.name.trim()) : [],
+      releasings: Array.isArray(parsed.releasings) ? parsed.releasings.filter(r => r && typeof r.name === "string" && r.name.trim()) : [],
+      deferrals: Array.isArray(parsed.deferrals) ? parsed.deferrals.filter(d => d && typeof d.name === "string" && d.name.trim() && Number.isFinite(d.weeks) && d.weeks > 0) : [],
+    };
   } catch {
-    return { announcements: [], removeAnnouncements: [], newMembers: [], releasings: [], sustainings: [], otherBusiness: [], conducting: null };
+    return empty;
   }
 }

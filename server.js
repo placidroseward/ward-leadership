@@ -418,6 +418,35 @@ app.post("/webhook/groupme/wardcouncil", async (req, res) => {
   console.log(`[GROUPME] Ward Council response from ${member?.name || name}`);
 });
 
+// ─── SACRAMENT PROGRAM CROSS-WEEK HELPERS ─────────────────────────────────────
+// Used by the auto-routing webhook below to read/write a given Sunday's
+// sacramentEdits record (defaulting to an empty shape when none exists yet)
+// and to move sustaining/releasing records between weeks (deferrals, and the
+// UI's "postpone to next week" action).
+function addDaysToSundayKey(sundayKey, days) {
+  const [y, m, d] = sundayKey.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  const pad = n => String(n).padStart(2, "0");
+  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
+}
+
+function blankSacramentRecord(sundayKey) {
+  return { sundayKey, announcements: [], newMembers: [], releasings: [], sustainings: [], otherBusiness: [], conducting: "" };
+}
+
+function getSacramentEditsRecord(sundayKey) {
+  const found = getAll("sacramentEdits").find(e => e.sundayKey === sundayKey);
+  return found || blankSacramentRecord(sundayKey);
+}
+
+function saveSacramentEditsRecord(sundayKey, fields) {
+  const existing = getAll("sacramentEdits").find(e => e.sundayKey === sundayKey);
+  const payload = { ...fields, lastUpdated: new Date().toISOString() };
+  if (existing) return update("sacramentEdits", existing.id, payload);
+  return insert("sacramentEdits", { id: randomUUID(), sundayKey, ...payload });
+}
+
 app.post("/webhook/groupme/bishopric", async (req, res) => {
   res.sendStatus(200);
   const { name, text, sender_type } = req.body;
@@ -440,7 +469,9 @@ app.post("/webhook/groupme/bishopric", async (req, res) => {
     console.log(`[GROUPME] Bishopric message from ${fromName} routed to ${routingResult.destination}`);
 
     if (routingResult.destination === "sacrament") {
-      // Parse the message for sacrament program edits
+      // Parse the message for sacrament program edits — announcements, ward
+      // business, new members/conducting, and now structured sustainings,
+      // releasings, and deferral requests too.
       const edits = await parseSacramentEdit({ body: text.trim(), fromName });
       // Find the next Sunday date key (YYYY-MM-DD format for storage)
       const today = new Date();
@@ -449,38 +480,98 @@ app.post("/webhook/groupme/bishopric", async (req, res) => {
       nextSunday.setDate(today.getDate() + daysUntilSunday);
       const sundayKey = nextSunday.toISOString().slice(0, 10);
 
-      // Load existing edits for this Sunday and merge
-      const existing = getAll("sacramentEdits").find(e => e.sundayKey === sundayKey) || { sundayKey, announcements: [], newMembers: [], releasings: [], sustainings: [], otherBusiness: [], conducting: "" };
-      const merged = {
-        ...existing,
-        announcements: [
-          ...(existing.announcements || []),
-          ...(edits.announcements || []),
-        ].filter(a => !(edits.removeAnnouncements || []).includes(a)),
-        newMembers: [...new Set([...(existing.newMembers || []), ...(edits.newMembers || [])])],
-        releasings: [...new Set([...(existing.releasings || []), ...(edits.releasings || [])])],
-        sustainings: [...new Set([...(existing.sustainings || []), ...(edits.sustainings || [])])],
-        otherBusiness: [
-          ...toBusinessArray(existing.otherBusiness),
-          ...toBusinessArray(edits.otherBusiness),
-        ],
-        conducting: edits.conducting ?? existing.conducting ?? "",
-        lastUpdated: new Date().toISOString(),
-        lastUpdatedBy: fromName,
-      };
+      const replyParts = [];
 
-      const existingRecord = getAll("sacramentEdits").find(e => e.sundayKey === sundayKey);
-      if (existingRecord) {
-        update("sacramentEdits", existingRecord.id, merged);
-      } else {
-        insert("sacramentEdits", { id: randomUUID(), ...merged });
+      // Announcements, ward business, new members, conducting — always
+      // apply to the upcoming week's program.
+      const existing = getSacramentEditsRecord(sundayKey);
+      const mergedAnnouncements = [
+        ...(existing.announcements || []),
+        ...(edits.announcements || []),
+      ].filter(a => !(edits.removeAnnouncements || []).includes(a));
+      const mergedOtherBusiness = [
+        ...toBusinessArray(existing.otherBusiness),
+        ...toBusinessArray(edits.otherBusiness),
+      ];
+      const mergedNewMembers = [...new Set([...(existing.newMembers || []), ...(edits.newMembers || [])])];
+
+      // New sustainings/releasings — stored as structured records matching
+      // the program editor's shape (id/title/name/calling), not bare
+      // strings, so they actually show up in the Sustainings/Releasings
+      // sections of the UI. Title defaults to "Brother" when the message
+      // doesn't say — the Executive Secretary can correct it in the editor.
+      const toRecord = (r) => ({
+        id: randomUUID(),
+        title: r.title === "Sister" ? "Sister" : "Brother",
+        name: r.name,
+        calling: r.calling || "",
+      });
+      const mergedSustainings = [...(existing.sustainings || []), ...(edits.sustainings || []).map(toRecord)];
+      const mergedReleasings = [...(existing.releasings || []), ...(edits.releasings || []).map(toRecord)];
+
+      saveSacramentEditsRecord(sundayKey, {
+        announcements: mergedAnnouncements,
+        newMembers: mergedNewMembers,
+        releasings: mergedReleasings,
+        sustainings: mergedSustainings,
+        otherBusiness: mergedOtherBusiness,
+        conducting: edits.conducting ?? existing.conducting ?? "",
+        lastUpdatedBy: fromName,
+      });
+
+      (edits.announcements || []).forEach(a => replyParts.push(`📢 Announcement: ${a}`));
+      (edits.otherBusiness || []).forEach(b => replyParts.push(`📋 Ward Business: ${b}`));
+      (edits.sustainings || []).forEach(s => replyParts.push(`🗳️ Sustaining: ${s.name}${s.calling ? ` as ${s.calling}` : ""}`));
+      (edits.releasings || []).forEach(r => replyParts.push(`🗳️ Release: ${r.name}${r.calling ? ` from ${r.calling}` : ""}`));
+
+      // Deferrals — "hold off on Jane's calling for 3 weeks". Find the
+      // matching sustaining/releasing in an upcoming week (searching up to
+      // 12 weeks out, starting with the week we just updated, so a
+      // deferral combined with a brand-new sustaining in the same message
+      // still resolves) and move it forward by the requested number of
+      // weeks so it doesn't appear on the program until then.
+      for (const deferral of edits.deferrals || []) {
+        const nameLower = deferral.name.toLowerCase();
+        const fieldsToCheck = deferral.type === "sustaining" ? ["sustainings"]
+          : deferral.type === "releasing" ? ["releasings"]
+          : ["sustainings", "releasings"];
+        let found = false;
+        for (let w = 0; w <= 12 && !found; w++) {
+          const checkKey = addDaysToSundayKey(sundayKey, w * 7);
+          const rec = getSacramentEditsRecord(checkKey);
+          for (const field of fieldsToCheck) {
+            const list = rec[field] || [];
+            const idx = list.findIndex(p => {
+              const pName = (p.name || "").toLowerCase();
+              return pName === nameLower || pName.includes(nameLower) || nameLower.includes(pName);
+            });
+            if (idx !== -1) {
+              const remaining = list.filter((_, i) => i !== idx);
+              const moved = list[idx];
+              saveSacramentEditsRecord(checkKey, { ...rec, [field]: remaining });
+
+              const targetKey = addDaysToSundayKey(checkKey, deferral.weeks * 7);
+              const targetRec = getSacramentEditsRecord(targetKey);
+              saveSacramentEditsRecord(targetKey, { ...targetRec, [field]: [...(targetRec[field] || []), moved] });
+
+              const weekWord = deferral.weeks === 1 ? "week" : "weeks";
+              replyParts.push(`⏳ Postponed ${moved.name}'s ${field === "sustainings" ? "sustaining" : "release"} by ${deferral.weeks} ${weekWord}`);
+              found = true;
+              break;
+            }
+          }
+        }
+        if (!found) {
+          replyParts.push(`⚠️ Couldn't find an existing record for ${deferral.name} to postpone`);
+        }
       }
+
       console.log(`[SACRAMENT] Applied edits for ${sundayKey} from ${fromName}`);
 
       // Keep a routed (not pending) record in the inbox for history/audit.
-      const replySummary = (edits.announcements && edits.announcements[0])
-        || (edits.otherBusiness && edits.otherBusiness[0])
-        || await summarizeInboxItem({ body: text.trim(), fromName });
+      const replySummary = replyParts.length > 0
+        ? replyParts.join("\n")
+        : await summarizeInboxItem({ body: text.trim(), fromName });
       insert("bishopricInbox", {
         id: randomUUID(), body: text.trim(), fromName, targetWeek,
         receivedAt: new Date().toISOString(),
@@ -488,7 +579,7 @@ app.post("/webhook/groupme/bishopric", async (req, res) => {
         summary: replySummary,
       });
 
-      try { await sendToBishopric(`📢 Announcement: ${replySummary}`); }
+      try { await sendToBishopric(replySummary); }
       catch (e) { console.error("[GROUPME REPLY]", e.message); }
 
     } else if (routingResult.destination === "wardcouncil") {

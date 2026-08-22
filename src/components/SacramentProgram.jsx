@@ -429,7 +429,7 @@ function AddButton({ label, onClick }) {
 }
 
 // ─── Releasing / Sustaining record form (inline editor) ───────────────────────
-function RecordForm({ type, record, onChange, onRemove }) {
+function RecordForm({ type, record, onChange, onRemove, onPostpone }) {
   const isReleasing = type === "releasing";
   const him = record.title === "Sister" ? "her" : "his";
   const he = record.title === "Sister" ? "she" : "he";
@@ -441,7 +441,16 @@ function RecordForm({ type, record, onChange, onRemove }) {
         <span style={{ fontSize: 10, color: isReleasing ? "var(--rs)" : "var(--eq)", letterSpacing: "0.1em", textTransform: "uppercase", fontWeight: 600 }}>
           {isReleasing ? "Releasing" : "Sustaining"}
         </span>
-        <button onClick={onRemove} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--danger)", fontSize: 12 }}>✕</button>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          {onPostpone && (
+            <button onClick={onPostpone} title="Not ready this week — move to next Sunday's program"
+              style={{ background: "none", border: "none", cursor: "pointer", color: "var(--text-muted)", fontSize: 10 }}>
+              → Next wk
+            </button>
+          )}
+          <button onClick={onRemove} title="Delete permanently"
+            style={{ background: "none", border: "none", cursor: "pointer", color: "var(--danger)", fontSize: 12 }}>✕</button>
+        </div>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "90px 1fr", gap: 6, marginBottom: 6 }}>
@@ -563,6 +572,54 @@ export default function SacramentProgram({ api }) {
   const addListItem = (key, blank) => setEdit(key, [...(edits[key] || []), blank || ""]);
   const updateListItem = (key, idx, value) => { const next = [...(edits[key] || [])]; next[idx] = value; setEdit(key, next); };
   const removeListItem = (key, idx) => setEdit(key, (edits[key] || []).filter((_, i) => i !== idx));
+
+  // Push a sustaining/releasing record forward to next Sunday's program —
+  // used when someone isn't ready to be sustained/released this week. The
+  // record moves rather than getting deleted, so it isn't lost.
+  function addDaysToKey(key, days) {
+    const [y, m, d] = key.split("-").map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    dt.setUTCDate(dt.getUTCDate() + days);
+    const pad = n => String(n).padStart(2, "0");
+    return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
+  }
+
+  const postponeRecord = async (field, idx) => {
+    const sundayKey = toSundayKey(selectedDate);
+    const record = (edits[field] || [])[idx];
+    if (!sundayKey || !record || api == null) return;
+    const nextKey = addDaysToKey(sundayKey, 7);
+    setSaveStatus("saving"); setSaveError(null);
+    try {
+      const nextRes = await fetch(`${api}/api/sacrament/edits/${nextKey}`);
+      const nextData = (await nextRes.json()) || {};
+      const nextList = Array.isArray(nextData[field]) ? nextData[field] : [];
+      const carried = { ...record, id: Date.now() + Math.random() };
+      const nextPayload = {
+        announcements: nextData.announcements || [],
+        newMembers: nextData.newMembers || [],
+        releasings: field === "releasings" ? [...nextList, carried] : (nextData.releasings || []),
+        sustainings: field === "sustainings" ? [...nextList, carried] : (nextData.sustainings || []),
+        otherBusiness: toBusinessArray(nextData.otherBusiness),
+        conducting: nextData.conducting || "",
+      };
+      const putRes = await fetch(`${api}/api/sacrament/edits/${nextKey}`, {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(nextPayload),
+      });
+      const putData = await putRes.json();
+      if (putData.error) throw new Error(putData.error);
+
+      removeListItem(field, idx);
+      setSaveStatus("saved");
+      setTimeout(() => setSaveStatus(null), 2500);
+    } catch (e) {
+      console.error("[POSTPONE]", e.message);
+      setSaveStatus("error");
+      setSaveError(e.message);
+      setTimeout(() => { setSaveStatus(null); setSaveError(null); }, 5000);
+    }
+  };
 
   const selected = rows.find(r => r["__date"] === selectedDate);
   const fast = selected && isFastSunday(selected);
@@ -779,7 +836,8 @@ export default function SacramentProgram({ api }) {
                   {releasings.map((r, i) => (
                     <RecordForm key={r.id || i} type="releasing" record={r}
                       onChange={v => updateListItem("releasings", i, v)}
-                      onRemove={() => removeListItem("releasings", i)} />
+                      onRemove={() => removeListItem("releasings", i)}
+                      onPostpone={() => postponeRecord("releasings", i)} />
                   ))}
                   <AddButton label="Add releasing" onClick={() => addListItem("releasings", blankReleasing())} />
                 </div>
@@ -789,7 +847,8 @@ export default function SacramentProgram({ api }) {
                   {sustainings.map((s, i) => (
                     <RecordForm key={s.id || i} type="sustaining" record={s}
                       onChange={v => updateListItem("sustainings", i, v)}
-                      onRemove={() => removeListItem("sustainings", i)} />
+                      onRemove={() => removeListItem("sustainings", i)}
+                      onPostpone={() => postponeRecord("sustainings", i)} />
                   ))}
                   <AddButton label="Add sustaining" onClick={() => addListItem("sustainings", blankSustaining())} />
                 </div>
