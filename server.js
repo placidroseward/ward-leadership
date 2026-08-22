@@ -425,16 +425,23 @@ app.post("/webhook/groupme/bishopric", async (req, res) => {
 
   const memberList = getMembers();
   const member = matchMember(name, memberList);
+  const fromName = member?.name || name;
   const week = getWeekKey();
 
-  // AI route bishopric messages
+  // AI route bishopric messages: "sacrament" (Sacrament Meeting announcement/
+  // business), "bishopric" (Bishopric Meeting agenda item — default), or
+  // "wardcouncil" (only when explicitly mentioned). Each destination is now
+  // applied automatically — nothing sits waiting for manual routing — and a
+  // confirmation is posted back into the Bishopric GroupMe so the sender can
+  // see how their message was classified.
   try {
-    const routingResult = await routeSMS({ body: text.trim(), fromName: member?.name || name, currentWeek: week });
-    console.log(`[GROUPME] Bishopric message from ${member?.name || name} routed to ${routingResult.destination}`);
+    const routingResult = await routeSMS({ body: text.trim(), fromName, currentWeek: week });
+    const targetWeek = routingResult.targetWeek || week;
+    console.log(`[GROUPME] Bishopric message from ${fromName} routed to ${routingResult.destination}`);
 
     if (routingResult.destination === "sacrament") {
       // Parse the message for sacrament program edits
-      const edits = await parseSacramentEdit({ body: text.trim(), fromName: member?.name || name });
+      const edits = await parseSacramentEdit({ body: text.trim(), fromName });
       // Find the next Sunday date key (YYYY-MM-DD format for storage)
       const today = new Date();
       const daysUntilSunday = (7 - today.getDay()) % 7 || 7;
@@ -459,7 +466,7 @@ app.post("/webhook/groupme/bishopric", async (req, res) => {
         ],
         conducting: edits.conducting ?? existing.conducting ?? "",
         lastUpdated: new Date().toISOString(),
-        lastUpdatedBy: member?.name || name,
+        lastUpdatedBy: fromName,
       };
 
       const existingRecord = getAll("sacramentEdits").find(e => e.sundayKey === sundayKey);
@@ -468,28 +475,95 @@ app.post("/webhook/groupme/bishopric", async (req, res) => {
       } else {
         insert("sacramentEdits", { id: randomUUID(), ...merged });
       }
-      console.log(`[SACRAMENT] Applied edits for ${sundayKey} from ${member?.name || name}`);
+      console.log(`[SACRAMENT] Applied edits for ${sundayKey} from ${fromName}`);
+
+      // Keep a routed (not pending) record in the inbox for history/audit.
+      const replySummary = (edits.announcements && edits.announcements[0])
+        || (edits.otherBusiness && edits.otherBusiness[0])
+        || await summarizeInboxItem({ body: text.trim(), fromName });
+      insert("bishopricInbox", {
+        id: randomUUID(), body: text.trim(), fromName, targetWeek,
+        receivedAt: new Date().toISOString(),
+        routed: true, routedTo: "sacrament", routedAt: new Date().toISOString(),
+        summary: replySummary,
+      });
+
+      try { await sendToBishopric(`📢 Announcement: ${replySummary}`); }
+      catch (e) { console.error("[GROUPME REPLY]", e.message); }
+
+    } else if (routingResult.destination === "wardcouncil") {
+      const summary = await summarizeInboxItem({ body: text.trim(), fromName });
+      const agendas = getAll("agendas").filter(a => a.week === targetWeek);
+      if (agendas.length > 0) {
+        const agenda = agendas[0];
+        const maxOrder = Math.max(0, ...(agenda.items || []).map(i => i.order));
+        const items = [...(agenda.items || []), {
+          order: maxOrder + 1, title: summary, duration: 5, type: "discussion",
+          owner: fromName, notes: text.trim(), fromText: true, collaborationFlag: false,
+        }];
+        update("agendas", agenda.id, { items });
+      }
+      insert("bishopricInbox", {
+        id: randomUUID(), body: text.trim(), fromName, targetWeek,
+        receivedAt: new Date().toISOString(),
+        routed: true, routedTo: "wardcouncil", routedAt: new Date().toISOString(),
+        summary,
+      });
+
+      try { await sendToBishopric(`🗓️ Ward Council item: ${summary}`); }
+      catch (e) { console.error("[GROUPME REPLY]", e.message); }
 
     } else {
-      insert("bishopricInbox", {
-        id: randomUUID(), body: text.trim(),
-        fromName: member?.name || name,
-        targetWeek: routingResult.targetWeek || week,
-        receivedAt: new Date().toISOString(),
-        routed: false,
-        suggestedTarget: routingResult.destination,
+      // "bishopric" — default: Bishopric Meeting agenda item (Round Table)
+      const summary = await summarizeInboxItem({ body: text.trim(), fromName });
+
+      // Always persist as a routed round-table item for this week so the
+      // agenda generator picks it up even if no draft agenda exists yet.
+      insert("bishopricRoutedItems", {
+        id: randomUUID(), week: targetWeek, body: text.trim(), summary, fromName,
+        routedAt: new Date().toISOString(),
       });
+
+      // Also live-append to an existing draft agenda for this week, if one
+      // exists, so it shows up immediately in Round Table Discussion.
+      const draftAgendas = getAll("bishopricAgendas").filter(a => a.week === targetWeek && a.status === "draft");
+      if (draftAgendas.length > 0) {
+        const agenda = draftAgendas[0];
+        const agendaData = agenda.agendaData || {};
+        const roundTableItems = [
+          ...(agendaData.roundTableItems || []),
+          { id: randomUUID(), title: summary, raisedBy: fromName, category: "ward-matter", notes: text.trim() },
+        ];
+        const maxOrder = Math.max(0, ...(agenda.items || []).map(i => i.order));
+        const items = [...(agenda.items || []), {
+          order: maxOrder + 1, title: summary, duration: 5, type: "discussion",
+          owner: fromName, notes: text.trim(), fromText: true, collaborationFlag: false,
+        }];
+        update("bishopricAgendas", agenda.id, { agendaData: { ...agendaData, roundTableItems }, items });
+      }
+
+      insert("bishopricInbox", {
+        id: randomUUID(), body: text.trim(), fromName, targetWeek,
+        receivedAt: new Date().toISOString(),
+        routed: true, routedTo: "bishopric", routedAt: new Date().toISOString(),
+        summary,
+      });
+
+      try { await sendToBishopric(`📝 Agenda item: ${summary}`); }
+      catch (e) { console.error("[GROUPME REPLY]", e.message); }
     }
   } catch (err) {
     console.error("[GROUPME ROUTING]", err.message);
-    // Store unrouted so it shows in inbox
+    // Classification/apply failed — store unrouted so it shows in the
+    // Bishopric inbox for manual handling, and let the sender know.
     insert("bishopricInbox", {
       id: randomUUID(), body: text.trim(),
-      fromName: member?.name || name,
-      targetWeek: week,
+      fromName, targetWeek: week,
       receivedAt: new Date().toISOString(),
       routed: false,
     });
+    try { await sendToBishopric(`⚠️ Couldn't auto-sort that message — it's in the Bishopric inbox for manual routing.`); }
+    catch { /* best-effort — don't let a failed reply mask the original error */ }
   }
 });
 

@@ -381,9 +381,11 @@ Message from ${fromName}: "${body}"
 Current week: ${currentWeek}
 
 Routing options:
-- "sacrament" = relates to the Sacrament Meeting program (announcements, ward business like new members/releasings/sustainings, conducting, speakers). Use this when the message is clearly about what goes IN the printed sacrament program.
-- "bishopric" = add to bishopric meeting agenda (default for most messages)
-- "wardcouncil" = add to ward council agenda (only if message explicitly mentions ward council)
+- "sacrament" = an announcement or ward business item for the Sacrament Meeting program (announcements, new members/releasings/sustainings, conducting, speakers). Use this when the message is clearly about what goes IN the printed sacrament program — e.g. "Announcement: youth activity is Saturday" or "please announce the ward campout signup."
+- "bishopric" = a discussion topic for the Bishopric Meeting agenda's Round Table section (default when unclear). Explicit phrases like "agenda item:", "add this to the agenda", or "for round table" are strong signals for this.
+- "wardcouncil" = add to ward council agenda (only if the message explicitly mentions ward council)
+
+Explicit lead-in phrases (e.g. "Announcement:", "Agenda item:") are strong, reliable signals — trust them over a guess at the message's general subject matter. When the message is genuinely ambiguous and carries no such signal, default to "bishopric".
 
 Also determine the target week if specified (e.g. "in two weeks", "next week", "week after next").
 
@@ -399,7 +401,11 @@ Return only valid JSON:
   const text = response.content[0]?.text || "{}";
   const clean = text.replace(/```json|```/g, "").trim();
   try {
-    return JSON.parse(clean);
+    const parsed = JSON.parse(clean);
+    if (!["sacrament", "bishopric", "wardcouncil"].includes(parsed.destination)) {
+      return { destination: "bishopric", targetWeek: currentWeek };
+    }
+    return parsed;
   } catch {
     return { destination: "bishopric", targetWeek: currentWeek };
   }
