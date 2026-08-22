@@ -684,9 +684,21 @@ export default function SacramentProgram({ api }) {
         overflow: drawerOpen ? "auto" : "hidden",
         transition: "width 0.2s ease, min-width 0.2s ease, padding 0.2s ease",
       }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+        <div style={{
+          position: "sticky", top: 0, zIndex: 5, background: "var(--surface)",
+          display: "flex", alignItems: "center", justifyContent: "space-between",
+          marginBottom: 8, paddingBottom: 8, borderBottom: "1px solid var(--border)",
+        }}>
           <div className="label" style={{ margin: 0 }}>Sundays</div>
-          <button className="btn btn-ghost" style={{ fontSize: 9, padding: "2px 6px" }} onClick={fetchData} title="Refresh">↺</button>
+          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            <button className="btn btn-ghost" style={{ fontSize: 9, padding: "2px 6px" }} onClick={fetchData} title="Refresh">↺</button>
+            <button onClick={() => setDrawerOpen(false)} title="Collapse date list" aria-label="Collapse date list" style={{
+              display: "flex", alignItems: "center", justifyContent: "center",
+              width: 32, height: 32, borderRadius: "var(--radius)",
+              background: "var(--surface3)", border: "1px solid var(--border)",
+              color: "var(--text)", fontSize: 16, cursor: "pointer", flexShrink: 0,
+            }}>‹</button>
+          </div>
         </div>
         <a href={SHEETS_EDIT_URL} target="_blank" rel="noreferrer"
           style={{ display: "block", fontSize: 9, color: "var(--gold)", textDecoration: "none", marginBottom: 10 }}>
@@ -726,8 +738,21 @@ export default function SacramentProgram({ api }) {
         <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
 
           {/* Toolbar */}
-          <div style={{ padding: "12px 24px", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", justifyContent: "space-between", background: "var(--surface)", flexShrink: 0 }}>
+          <div style={{
+            position: "sticky", top: 0, zIndex: 5,
+            padding: "12px 24px", borderBottom: "1px solid var(--border)",
+            display: "flex", alignItems: "center", justifyContent: "space-between",
+            background: "var(--surface)", flexShrink: 0,
+          }}>
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              {!drawerOpen && (
+                <button onClick={() => setDrawerOpen(true)} title="Show date list" aria-label="Show date list" style={{
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  width: 32, height: 32, borderRadius: "var(--radius)",
+                  background: "var(--surface3)", border: "1px solid var(--border)",
+                  color: "var(--gold)", fontSize: 16, cursor: "pointer", flexShrink: 0,
+                }}>›</button>
+              )}
               <div>
                 <div style={{ fontFamily: "var(--font-display)", fontSize: 18, color: "var(--text)" }}>{formatDate(selected["__date"])}</div>
                 {fast && <div style={{ fontSize: 11, color: "var(--gold)", marginTop: 2 }}>Fast &amp; Testimony Meeting</div>}
@@ -883,28 +908,6 @@ export default function SacramentProgram({ api }) {
           </div>
         </div>
       )}
-
-      {/* Floating drawer toggle — fixed in place so it stays reachable no
-          matter how far down the program (or the date list) is scrolled,
-          instead of living inside content that scrolls out of view.
-          Positioned just below the app header + subnav, at the top-right
-          corner of the drawer when it's open (pointing left, to collapse)
-          and the top-left corner of the program header when it's closed
-          (pointing right, to reopen). */}
-      <button
-        onClick={() => setDrawerOpen(o => !o)}
-        title={drawerOpen ? "Collapse date list" : "Show date list"}
-        aria-label={drawerOpen ? "Collapse date list" : "Show date list"}
-        style={{
-          position: "fixed", top: 104, left: drawerOpen ? 156 : 8, zIndex: 60,
-          display: "flex", alignItems: "center", justifyContent: "center",
-          width: 36, height: 36, borderRadius: "var(--radius)",
-          background: "var(--gold)", border: "1px solid var(--gold-dim)",
-          color: "var(--bg)", fontSize: 18, cursor: "pointer",
-          boxShadow: "0 2px 10px rgba(0,0,0,0.35)",
-          transition: "left 0.2s ease",
-        }}
-      >{drawerOpen ? "‹" : "›"}</button>
     </div>
   );
 }
