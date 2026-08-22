@@ -72,6 +72,33 @@ export default function App() {
     if (user) fetch(`${API}/api/week`).then(r => r.json()).then(d => setWeek(d.week)).catch(() => {});
   }, [user]);
 
+  // Sync associated notebook URLs from the server so they're consistent
+  // across devices/browsers, not just the one that saved them. If the
+  // server has nothing yet but this browser does (from before this was
+  // server-backed), push the local value up so it isn't lost.
+  useEffect(() => {
+    if (!user) return;
+    const syncNotebookUrl = (key, setter) => {
+      fetch(`${API}/api/config/${key}`).then(r => r.json()).then(data => {
+        if (data?.value) {
+          setter(data.value);
+          localStorage.setItem(key, data.value);
+        } else {
+          const local = localStorage.getItem(key);
+          if (local) {
+            setter(local);
+            fetch(`${API}/api/config/${key}`, {
+              method: "PUT", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ value: local }),
+            }).catch(() => {});
+          }
+        }
+      }).catch(() => {});
+    };
+    syncNotebookUrl("bishopric_onenote_url", setOneNoteUrl);
+    syncNotebookUrl("wardcouncil_onenote_url", setWcOneNoteUrl);
+  }, [user]);
+
   // If the currently-selected top tab isn't visible to this user (e.g. a
   // non-council user landed on the "wardcouncil" default), fall back to the
   // first tab they can see. Declared here, above the early returns, to satisfy
@@ -283,8 +310,13 @@ export default function App() {
                         />
                         <button className="btn btn-gold" style={{ fontSize: 12, padding: "6px 14px" }}
                           onClick={() => {
-                            setWcOneNoteUrl(wcOneNoteDraft.trim());
-                            localStorage.setItem("wardcouncil_onenote_url", wcOneNoteDraft.trim());
+                            const trimmed = wcOneNoteDraft.trim();
+                            setWcOneNoteUrl(trimmed);
+                            localStorage.setItem("wardcouncil_onenote_url", trimmed);
+                            fetch(`${API}/api/config/wardcouncil_onenote_url`, {
+                              method: "PUT", headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ value: trimmed }),
+                            }).catch(() => {});
                             setEditingWcOneNote(false);
                           }}>Save</button>
                         <button className="btn btn-ghost" style={{ fontSize: 12, padding: "6px 12px" }}
@@ -344,8 +376,13 @@ export default function App() {
                         />
                         <button className="btn btn-gold" style={{ fontSize: 12, padding: "6px 14px" }}
                           onClick={() => {
-                            setOneNoteUrl(oneNoteDraft.trim());
-                            localStorage.setItem("bishopric_onenote_url", oneNoteDraft.trim());
+                            const trimmed = oneNoteDraft.trim();
+                            setOneNoteUrl(trimmed);
+                            localStorage.setItem("bishopric_onenote_url", trimmed);
+                            fetch(`${API}/api/config/bishopric_onenote_url`, {
+                              method: "PUT", headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ value: trimmed }),
+                            }).catch(() => {});
                             setEditingOneNote(false);
                           }}>Save</button>
                         <button className="btn btn-ghost" style={{ fontSize: 12, padding: "6px 12px" }}

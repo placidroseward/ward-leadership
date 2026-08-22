@@ -1543,6 +1543,26 @@ app.delete("/api/minutes/:id", (req, res) => {
 app.get("/api/week", (req, res) => res.json({ week: getWeekKey() }));
 app.get("/api/sent-pulses", (req, res) => res.json(getAll("sentPulses")));
 
+// ─── SIMPLE KEY/VALUE CONFIG (e.g. associated OneNote notebook URLs) ─────────
+// These used to live only in localStorage, which meant an association made
+// on one device/browser (e.g. desktop) simply didn't exist on another (e.g.
+// mobile) — there was nothing shared to read. Storing them server-side makes
+// them consistent everywhere, the same as every other piece of ward data.
+app.get("/api/config/:key", (req, res) => {
+  const rec = getAll("appConfig").find(c => c.key === req.params.key);
+  res.json({ key: req.params.key, value: rec ? rec.value : null });
+});
+
+app.put("/api/config/:key", (req, res) => {
+  const { value } = req.body;
+  if (typeof value !== "string") return res.status(400).json({ error: "value must be a string" });
+  const existing = getAll("appConfig").find(c => c.key === req.params.key);
+  const saved = existing
+    ? update("appConfig", existing.id, { value, updatedAt: new Date().toISOString() })
+    : insert("appConfig", { id: randomUUID(), key: req.params.key, value, updatedAt: new Date().toISOString() });
+  res.json(saved);
+});
+
 // ─── CRON: Send weekly pulse every Wednesday at 9am ───────────────────────────
 cron.schedule("0 9 * * 3", async () => {
   console.log("[CRON] Sending weekly pulse to Ward Council group...");
