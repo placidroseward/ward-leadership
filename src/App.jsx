@@ -33,6 +33,7 @@ const SUBTABS = {
   bishopric: [
     { id: "bishopric-agenda", label: "Agenda Builder" },
     { id: "sacrament-program", label: "Sacrament Program" },
+    { id: "bishopric-notebook", label: "Notebook" },
   ],
 };
 
@@ -316,64 +317,6 @@ export default function App() {
               </div>
             )}
 
-            {/* OneNote banner — Bishopric tab only */}
-            {topTab === "bishopric" && (
-              <div className="onenote-banner" style={{
-                display: "flex", alignItems: "center", gap: 12,
-                padding: "8px 32px", borderBottom: "1px solid var(--border)",
-                background: "var(--surface)", flexShrink: 0,
-              }}>
-                <span style={{ fontSize: 10, letterSpacing: "0.15em", textTransform: "uppercase", color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
-                  📓 Notebook
-                </span>
-                {editingOneNote ? (
-                  <>
-                    <input
-                      className="input"
-                      style={{ maxWidth: 420, fontSize: 11, padding: "4px 10px" }}
-                      placeholder="Paste OneNote notebook URL…"
-                      value={oneNoteDraft}
-                      onChange={e => setOneNoteDraft(e.target.value)}
-                      autoFocus
-                    />
-                    <button className="btn btn-gold" style={{ fontSize: 10, padding: "4px 12px" }}
-                      onClick={() => {
-                        setOneNoteUrl(oneNoteDraft.trim());
-                        localStorage.setItem("bishopric_onenote_url", oneNoteDraft.trim());
-                        setEditingOneNote(false);
-                      }}>Save</button>
-                    <button className="btn btn-ghost" style={{ fontSize: 10, padding: "4px 10px" }}
-                      onClick={() => setEditingOneNote(false)}>Cancel</button>
-                  </>
-                ) : oneNoteUrl ? (
-                  <>
-                    <a
-                      href={oneNoteUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{
-                        display: "inline-flex", alignItems: "center", gap: 6,
-                        fontSize: 11, color: "var(--gold)", textDecoration: "none",
-                        border: "1px solid var(--gold-dim)", borderRadius: "var(--radius)",
-                        padding: "4px 12px", fontFamily: "var(--font-mono)",
-                        letterSpacing: "0.08em",
-                      }}
-                    >
-                      ↗ Open Bishopric Notebook
-                    </a>
-                    <button className="btn btn-ghost" style={{ fontSize: 10, padding: "4px 8px", color: "var(--text-muted)" }}
-                      onClick={() => { setOneNoteDraft(oneNoteUrl); setEditingOneNote(true); }}
-                      title="Edit notebook URL">✎</button>
-                  </>
-                ) : (
-                  <button className="btn btn-outline" style={{ fontSize: 10, padding: "4px 12px" }}
-                    onClick={() => { setOneNoteDraft(""); setEditingOneNote(true); }}>
-                    + Associate Notebook
-                  </button>
-                )}
-              </div>
-            )}
-
             <main className="main">
               {/* Ward Council subtabs */}
               {topTab === "wardcouncil" && subTab === "pulse" && <PulseManager api={API} week={week} />}
@@ -386,6 +329,60 @@ export default function App() {
               {/* Bishopric subtabs */}
               {topTab === "bishopric" && subTab === "bishopric-agenda" && <BishopricAgendaBuilder api={API} week={week} />}
               {topTab === "bishopric" && subTab === "sacrament-program" && <SacramentProgram api={API} />}
+              {topTab === "bishopric" && subTab === "bishopric-notebook" && (
+                <div style={{ padding: 32, maxWidth: 640 }}>
+                  <div style={{ fontSize: 10, letterSpacing: "0.15em", textTransform: "uppercase", color: "var(--text-muted)", fontFamily: "var(--font-mono)", marginBottom: 16 }}>
+                    📓 Bishopric Notebook
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                    {editingOneNote ? (
+                      <>
+                        <input
+                          className="input"
+                          style={{ maxWidth: 420, fontSize: 13, padding: "8px 12px" }}
+                          placeholder="Paste OneNote notebook URL…"
+                          value={oneNoteDraft}
+                          onChange={e => setOneNoteDraft(e.target.value)}
+                          autoFocus
+                        />
+                        <button className="btn btn-gold" style={{ fontSize: 12, padding: "6px 14px" }}
+                          onClick={() => {
+                            setOneNoteUrl(oneNoteDraft.trim());
+                            localStorage.setItem("bishopric_onenote_url", oneNoteDraft.trim());
+                            setEditingOneNote(false);
+                          }}>Save</button>
+                        <button className="btn btn-ghost" style={{ fontSize: 12, padding: "6px 12px" }}
+                          onClick={() => setEditingOneNote(false)}>Cancel</button>
+                      </>
+                    ) : oneNoteUrl ? (
+                      <>
+                        <a
+                          href={oneNoteUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{
+                            display: "inline-flex", alignItems: "center", gap: 6,
+                            fontSize: 13, color: "var(--gold)", textDecoration: "none",
+                            border: "1px solid var(--gold-dim)", borderRadius: "var(--radius)",
+                            padding: "8px 16px", fontFamily: "var(--font-mono)",
+                            letterSpacing: "0.08em",
+                          }}
+                        >
+                          ↗ Open Bishopric Notebook
+                        </a>
+                        <button className="btn btn-ghost" style={{ fontSize: 12, padding: "6px 10px", color: "var(--text-muted)" }}
+                          onClick={() => { setOneNoteDraft(oneNoteUrl); setEditingOneNote(true); }}
+                          title="Edit notebook URL">✎ Edit</button>
+                      </>
+                    ) : (
+                      <button className="btn btn-outline" style={{ fontSize: 12, padding: "8px 16px" }}
+                        onClick={() => { setOneNoteDraft(""); setEditingOneNote(true); }}>
+                        + Associate Notebook
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Ward Calendar */}
               {topTab === "calendar" && <WardCalendar api={API} />}
