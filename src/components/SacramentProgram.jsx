@@ -886,18 +886,22 @@ export default function SacramentProgram({ api }) {
 
       {/* Floating drawer toggle — fixed in place so it stays reachable no
           matter how far down the program (or the date list) is scrolled,
-          instead of living inside content that scrolls out of view. */}
+          instead of living inside content that scrolls out of view.
+          Sits at the top-right corner of the drawer when it's open
+          (pointing left, to collapse) and top-left of the window when
+          it's closed (pointing right, to reopen). */}
       <button
         onClick={() => setDrawerOpen(o => !o)}
         title={drawerOpen ? "Collapse date list" : "Show date list"}
         aria-label={drawerOpen ? "Collapse date list" : "Show date list"}
         style={{
-          position: "fixed", bottom: 88, right: 20, zIndex: 60,
+          position: "fixed", top: 64, left: drawerOpen ? 144 : 12, zIndex: 60,
           display: "flex", alignItems: "center", justifyContent: "center",
           width: 48, height: 48, borderRadius: "50%",
           background: "var(--gold)", border: "1px solid var(--gold-dim)",
           color: "var(--bg)", fontSize: 20, cursor: "pointer",
           boxShadow: "0 2px 10px rgba(0,0,0,0.35)",
+          transition: "left 0.2s ease",
         }}
       >{drawerOpen ? "‹" : "›"}</button>
     </div>
