@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 
 const SHEETS_CSV_URL =
   "https://docs.google.com/spreadsheets/d/e/2PACX-1vQdl23Rb1bXooszhKH3On8dHLgfG4Oqpz5V0my6ip4NupYOZr_SuEo8kGXBY-waCDPhMiZE__jw-ZfU/pub?gid=201628214&single=true&output=csv";
@@ -658,27 +658,6 @@ export default function SacramentProgram({ api }) {
   };
 
   const [drawerOpen, setDrawerOpen] = useState(true);
-  const touchStartX = useRef(null);
-
-  const handleTouchStart = (e) => {
-    // Ignore swipes that start inside a form field — otherwise selecting
-    // text, scrolling a textarea, or the pan-around that follows iOS's
-    // zoom-on-focus can register as a swipe and pop the drawer back open
-    // over the field you're trying to use.
-    if (e.target.closest("input, textarea, select, button")) {
-      touchStartX.current = null;
-      return;
-    }
-    touchStartX.current = e.touches[0].clientX;
-  };
-  const handleTouchEnd = (e) => {
-    if (touchStartX.current === null) return;
-    const dx = e.changedTouches[0].clientX - touchStartX.current;
-    if (Math.abs(dx) < 40) return;
-    if (dx < 0) setDrawerOpen(false);  // swipe left → hide drawer, show program
-    if (dx > 0) setDrawerOpen(true);   // swipe right → show drawer
-    touchStartX.current = null;
-  };
 
   const ordinals = ["First", "Second", "Third", "Fourth"];
 
@@ -692,9 +671,7 @@ export default function SacramentProgram({ api }) {
   }, {});
 
   return (
-    <div style={{ display: "flex", height: "100%", overflow: "hidden" }}
-      onTouchStart={handleTouchStart}
-      onTouchEnd={handleTouchEnd}>
+    <div style={{ display: "flex", height: "100%", overflow: "hidden" }}>
 
       {/* Left: date selector */}
       <div className="scroll" style={{
@@ -709,9 +686,14 @@ export default function SacramentProgram({ api }) {
       }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
           <div className="label" style={{ margin: 0 }}>Sundays</div>
-          <div style={{ display: "flex", gap: 4 }}>
+          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
             <button className="btn btn-ghost" style={{ fontSize: 9, padding: "2px 6px" }} onClick={fetchData} title="Refresh">↺</button>
-            <button className="btn btn-ghost" style={{ fontSize: 9, padding: "2px 6px" }} onClick={() => setDrawerOpen(false)} title="Collapse">‹</button>
+            <button onClick={() => setDrawerOpen(false)} title="Collapse date list" aria-label="Collapse date list" style={{
+              display: "flex", alignItems: "center", justifyContent: "center",
+              width: 32, height: 32, borderRadius: "var(--radius)",
+              background: "var(--surface3)", border: "1px solid var(--border)",
+              color: "var(--text)", fontSize: 16, cursor: "pointer", flexShrink: 0,
+            }}>‹</button>
           </div>
         </div>
         <a href={SHEETS_EDIT_URL} target="_blank" rel="noreferrer"
@@ -755,7 +737,12 @@ export default function SacramentProgram({ api }) {
           <div style={{ padding: "12px 24px", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", justifyContent: "space-between", background: "var(--surface)", flexShrink: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
               {!drawerOpen && (
-                <button className="btn btn-ghost" style={{ fontSize: 14, padding: "2px 8px" }} onClick={() => setDrawerOpen(true)} title="Show date list">›</button>
+                <button onClick={() => setDrawerOpen(true)} title="Show date list" aria-label="Show date list" style={{
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  width: 36, height: 36, borderRadius: "var(--radius)",
+                  background: "var(--surface3)", border: "1px solid var(--border)",
+                  color: "var(--gold)", fontSize: 18, cursor: "pointer", flexShrink: 0,
+                }}>›</button>
               )}
               <div>
                 <div style={{ fontFamily: "var(--font-display)", fontSize: 18, color: "var(--text)" }}>{formatDate(selected["__date"])}</div>
