@@ -12,3 +12,6 @@ data/db.json
 
 # Vite cache
 .vite/
+
+# GitHub PAT
+Placid_Rose_Ward_Leadership_GIT_PAT.txt.txt
