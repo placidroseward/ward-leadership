@@ -131,7 +131,7 @@ Return only valid JSON in this exact shape:
 }`;
 
   const response = await getClient().messages.create({
-    model: "claude-sonnet-4-20250514",
+    model: "claude-sonnet-4-6",
     max_tokens: 2000,
     messages: [{ role: "user", content: prompt }],
   });
@@ -161,7 +161,7 @@ Return only valid JSON in this exact shape:
 
 export async function summarizeMemberResponse(raw) {
   const response = await getClient().messages.create({
-    model: "claude-sonnet-4-20250514",
+    model: "claude-sonnet-4-6",
     max_tokens: 300,
     messages: [{
       role: "user",
@@ -179,7 +179,7 @@ export async function summarizeInboxItem({ body, fromName }) {
   const fallback = body.length > 60 ? `${body.slice(0, 57)}...` : body;
   try {
     const response = await getClient().messages.create({
-      model: "claude-sonnet-4-20250514",
+      model: "claude-sonnet-4-6",
       max_tokens: 60,
       messages: [{
         role: "user",
@@ -244,7 +244,7 @@ Return only a JSON array of strings, no other text:
 ["suggestion 1", "suggestion 2", "suggestion 3"]`;
 
   const response = await getClient().messages.create({
-    model: "claude-sonnet-4-20250514",
+    model: "claude-sonnet-4-6",
     max_tokens: 600,
     messages: [{ role: "user", content: prompt }],
   });
@@ -260,7 +260,7 @@ export async function suggestGoals({ pulseResponses, existingGoals }) {
   ).join("\n");
 
   const response = await getClient().messages.create({
-    model: "claude-sonnet-4-20250514",
+    model: "claude-sonnet-4-6",
     max_tokens: 800,
     messages: [{
       role: "user",
@@ -349,7 +349,7 @@ Return only valid JSON:
 }`;
 
   const response = await getClient().messages.create({
-    model: "claude-sonnet-4-20250514",
+    model: "claude-sonnet-4-6",
     max_tokens: 2000,
     messages: [{ role: "user", content: prompt }],
   });
@@ -393,7 +393,7 @@ Return only valid JSON:
 { "destination": "sacrament" | "bishopric" | "wardcouncil", "targetWeek": "${currentWeek}" | null, "reasoning": "brief explanation" }`;
 
   const response = await getClient().messages.create({
-    model: "claude-sonnet-4-20250514",
+    model: "claude-sonnet-4-6",
     max_tokens: 200,
     messages: [{ role: "user", content: prompt }],
   });
@@ -450,7 +450,7 @@ Return only valid JSON:
 }`;
 
   const response = await getClient().messages.create({
-    model: "claude-sonnet-4-20250514",
+    model: "claude-sonnet-4-6",
     max_tokens: 700,
     messages: [{ role: "user", content: prompt }],
   });
