@@ -473,12 +473,25 @@ app.post("/webhook/groupme/bishopric", async (req, res) => {
       // business, new members/conducting, and now structured sustainings,
       // releasings, and deferral requests too.
       const edits = await parseSacramentEdit({ body: text.trim(), fromName });
-      // Find the next Sunday date key (YYYY-MM-DD format for storage)
-      const today = new Date();
-      const daysUntilSunday = (7 - today.getDay()) % 7 || 7;
-      const nextSunday = new Date(today);
-      nextSunday.setDate(today.getDate() + daysUntilSunday);
-      const sundayKey = nextSunday.toISOString().slice(0, 10);
+      // Find the target Sunday's date key (YYYY-MM-DD format for storage).
+      // Resolved in the ward's local timezone (America/Denver) — matching
+      // how the rest of the app anchors dates (calendar events, cron
+      // schedules) — rather than the server's raw UTC clock.
+      const localNow = new Date(new Date().toLocaleString("en-US", { timeZone: "America/Denver" }));
+      // If today is Sunday and it's before ~3pm, the Sacrament Meeting
+      // almost certainly hasn't happened yet — target TODAY's program, not
+      // next Sunday. The previous `|| 7` fallback always rolled a Sunday
+      // message a full week forward, even one sent hours before that same
+      // day's meeting (e.g. the 6:20/6:21/6:57/7:18am messages on
+      // 2026-08-30 all landed on 2026-09-06 instead). After ~3pm on a
+      // Sunday, roll to next Sunday as before, since that day's meeting
+      // has already happened.
+      const isSundayBeforeMeeting = localNow.getDay() === 0 && localNow.getHours() < 15;
+      const daysUntilSunday = isSundayBeforeMeeting ? 0 : (7 - localNow.getDay()) % 7 || 7;
+      const targetSunday = new Date(localNow);
+      targetSunday.setDate(localNow.getDate() + daysUntilSunday);
+      const pad2 = n => String(n).padStart(2, "0");
+      const sundayKey = `${targetSunday.getFullYear()}-${pad2(targetSunday.getMonth() + 1)}-${pad2(targetSunday.getDate())}`;
 
       const replyParts = [];
 
