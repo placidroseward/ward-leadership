@@ -132,6 +132,112 @@ function EditUserModal({ user, api, currentUser, orgs, onSave, onClose }) {
   );
 }
 
+// The block schedule (and Sacrament Meeting's start time with it) changes
+// from time to time — e.g. 9:00am this year, 11:00am next — so it's kept
+// here as a per-year setting rather than hardcoded. GroupMe updates sent on
+// a Sunday are applied to that day's program only until 30 minutes before
+// this start time; after that (or on any other day), they're applied to
+// the upcoming Sunday instead. See getSacramentMeetingStartTime in
+// server.js for how this is resolved.
+function SacramentTimeSettings({ api, currentUser }) {
+  const [schedule, setSchedule] = useState({});
+  const [year, setYear] = useState(String(new Date().getFullYear()));
+  const [time, setTime] = useState("09:00");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState(null);
+
+  const load = () => {
+    fetch(`${api}/api/config/sacramentMeetingSchedule`, { headers: { "x-user-id": currentUser.id } })
+      .then(r => r.json())
+      .then(data => {
+        let parsed = {};
+        try { parsed = data.value ? JSON.parse(data.value) : {}; } catch { parsed = {}; }
+        setSchedule(parsed && typeof parsed === "object" ? parsed : {});
+        setLoading(false);
+      })
+      .catch(() => setLoading(false));
+  };
+
+  useEffect(() => { load(); }, []);
+
+  const persist = async (next) => {
+    const res = await fetch(`${api}/api/config/sacramentMeetingSchedule`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "x-user-id": currentUser.id },
+      body: JSON.stringify({ value: JSON.stringify(next) }),
+    });
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+    setSchedule(next);
+  };
+
+  const save = async () => {
+    if (!/^\d{4}$/.test(year)) return setMsg("Error: enter a 4-digit year");
+    if (!/^\d{1,2}:\d{2}$/.test(time)) return setMsg("Error: enter a start time");
+    setSaving(true);
+    setMsg(null);
+    try {
+      await persist({ ...schedule, [year]: time });
+      setMsg(`Saved — Sacrament Meeting starts at ${time} for ${year} onward`);
+      setTimeout(() => setMsg(null), 4000);
+    } catch (e) { setMsg("Error: " + e.message); }
+    setSaving(false);
+  };
+
+  const removeYear = async (y) => {
+    if (!window.confirm(`Remove the ${y} start time? From then on, ${y} will fall back to the most recent earlier year's setting.`)) return;
+    const next = { ...schedule };
+    delete next[y];
+    try { await persist(next); } catch (e) { setMsg("Error: " + e.message); }
+  };
+
+  const years = Object.keys(schedule).sort();
+
+  return (
+    <div style={{ background: "var(--surface2)", border: "1px solid var(--border)", borderRadius: "var(--radius-lg)", padding: 20, marginBottom: 24 }}>
+      <div style={{ fontFamily: "var(--font-display)", fontSize: 15, color: "var(--text)", marginBottom: 6 }}>Sacrament Meeting Start Time</div>
+      <div style={{ fontSize: 11, color: "var(--text-dim)", marginBottom: 14 }}>
+        GroupMe updates sent on a Sunday are applied to that day's Sacrament Program until 30 minutes before this start time; after that (or on the block-schedule's off Sundays, like Stake or General Conference — route those manually), they're applied to the following Sunday instead. Set a new year here whenever the schedule changes; an unconfigured year keeps using the most recent earlier year's time.
+      </div>
+      {loading ? (
+        <div style={{ color: "var(--text-dim)", fontSize: 12 }}>Loading...</div>
+      ) : (
+        <>
+          {years.length > 0 && (
+            <div style={{ marginBottom: 14 }}>
+              {years.map(y => (
+                <div key={y} style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 12, color: "var(--text)", marginBottom: 6 }}>
+                  <span style={{ fontFamily: "var(--font-mono)", color: "var(--gold)", width: 50 }}>{y}</span>
+                  <span style={{ fontFamily: "var(--font-mono)" }}>{schedule[y]}</span>
+                  <button className="btn btn-ghost" style={{ fontSize: 10, padding: "2px 8px", marginLeft: "auto", color: "var(--danger)" }}
+                    onClick={() => removeYear(y)}>
+                    Remove
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="two-col" style={{ marginBottom: 12 }}>
+            <div>
+              <label className="label">Year</label>
+              <input className="input" value={year} onChange={e => setYear(e.target.value)} placeholder="2026" />
+            </div>
+            <div>
+              <label className="label">Start Time</label>
+              <input className="input" type="time" value={time} onChange={e => setTime(e.target.value)} />
+            </div>
+          </div>
+          {msg && <div style={{ fontSize: 11, color: msg.startsWith("Error") ? "var(--danger)" : "var(--success)", marginBottom: 10 }}>{msg}</div>}
+          <button className="btn btn-gold" onClick={save} disabled={saving}>
+            {saving ? <><span className="spinner" /> Saving...</> : "Save"}
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function UserManager({ api, currentUser }) {
   const [users, setUsers] = useState([]);
   const [orgs, setOrgs] = useState([]);
@@ -194,7 +300,8 @@ export default function UserManager({ api, currentUser }) {
         Tab access is determined by organization. Bishopric orgs see the Bishopric tab; all others see Ward Council and Mission Plan.
       </div>
 
-      {/* Add user form */}
+        <SacramentTimeSettings api={api} currentUser={currentUser} />      
+        {/* Add user form */}
       <div style={{ background: "var(--surface2)", border: "1px solid var(--border)", borderRadius: "var(--radius-lg)", padding: 20, marginBottom: 24 }}>
         <div style={{ fontFamily: "var(--font-display)", fontSize: 15, color: "var(--text)", marginBottom: 14 }}>Add New User</div>
         <div className="two-col" style={{ marginBottom: 12 }}>
