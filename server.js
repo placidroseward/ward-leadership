@@ -447,6 +447,34 @@ function saveSacramentEditsRecord(sundayKey, fields) {
   return insert("sacramentEdits", { id: randomUUID(), sundayKey, ...payload });
 }
 
+// The block schedule (and with it, Sacrament Meeting's start time) changes
+// from time to time — e.g. 9:00am this year, 11:00am next year — so it's
+// kept as an admin-editable per-year setting (Settings → Sacrament Meeting
+// Start Time) rather than hardcoded. Stored in the same "appConfig"
+// key/value store as the OneNote notebook associations, under the key
+// "sacramentMeetingSchedule", as a JSON object of { "2026": "09:00", ... }.
+// Falls back to the most recently configured year at or before the target
+// year (so a ward doesn't have to re-enter an unchanged time every January),
+// then to 9:00 AM if nothing has ever been configured.
+function getSacramentMeetingStartTime(date) {
+  const DEFAULT_START = "09:00";
+  const rec = getAll("appConfig").find(c => c.key === "sacramentMeetingSchedule");
+  let schedule = {};
+  if (rec && rec.value) {
+    try { schedule = JSON.parse(rec.value) || {}; } catch { schedule = {}; }
+  }
+  const targetYear = date.getFullYear();
+  const configuredYears = Object.keys(schedule)
+    .map(Number)
+    .filter(y => Number.isInteger(y) && y <= targetYear)
+    .sort((a, b) => b - a);
+  if (configuredYears.length > 0) {
+    const val = schedule[String(configuredYears[0])];
+    if (typeof val === "string" && /^\d{1,2}:\d{2}$/.test(val)) return val;
+  }
+  return DEFAULT_START;
+}
+
 app.post("/webhook/groupme/bishopric", async (req, res) => {
   res.sendStatus(200);
   const { name, text, sender_type } = req.body;
@@ -478,16 +506,21 @@ app.post("/webhook/groupme/bishopric", async (req, res) => {
       // how the rest of the app anchors dates (calendar events, cron
       // schedules) — rather than the server's raw UTC clock.
       const localNow = new Date(new Date().toLocaleString("en-US", { timeZone: "America/Denver" }));
-      // If today is Sunday and it's before ~3pm, the Sacrament Meeting
-      // almost certainly hasn't happened yet — target TODAY's program, not
-      // next Sunday. The previous `|| 7` fallback always rolled a Sunday
-      // message a full week forward, even one sent hours before that same
-      // day's meeting (e.g. the 6:20/6:21/6:57/7:18am messages on
-      // 2026-08-30 all landed on 2026-09-06 instead). After ~3pm on a
-      // Sunday, roll to next Sunday as before, since that day's meeting
-      // has already happened.
-      const isSundayBeforeMeeting = localNow.getDay() === 0 && localNow.getHours() < 15;
-      const daysUntilSunday = isSundayBeforeMeeting ? 0 : (7 - localNow.getDay()) % 7 || 7;
+      // If today is Sunday and it's still more than 30 minutes before
+        // Sacrament Meeting starts (Settings → Sacrament Meeting Start Time,
+        // configurable per year), target TODAY's program, not next Sunday.
+        // The old `|| 7` fallback always rolled a Sunday message a full week
+        // forward, even one sent hours before that same day's meeting (e.g.
+        // the 6:20/6:21/6:57/7:18am messages on 2026-08-30 all landed on
+        // 2026-09-06 instead). Once inside that 30-minute buffer — or after
+        // the meeting's already started — roll to next Sunday instead, since
+        // there's no longer time to get an edit into today's program.
+        const meetingStart = getSacramentMeetingStartTime(localNow); // "HH:MM"
+        const [meetH, meetM] = meetingStart.split(":").map(Number);
+        const cutoffMinutes = meetH * 60 + meetM - 30;
+        const nowMinutes = localNow.getHours() * 60 + localNow.getMinutes();
+        const isSundayBeforeMeeting = localNow.getDay() === 0 && nowMinutes < cutoffMinutes;
+        const daysUntilSunday = isSundayBeforeMeeting ? 0 : (7 - localNow.getDay()) % 7 || 7;
       const targetSunday = new Date(localNow);
       targetSunday.setDate(localNow.getDate() + daysUntilSunday);
       const pad2 = n => String(n).padStart(2, "0");
