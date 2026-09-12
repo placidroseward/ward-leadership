@@ -964,12 +964,45 @@ app.post("/api/bishopric/agendas/create", (req, res) => {
     return res.status(409).json({ error: "A draft agenda already exists. Send or delete it before creating a new one." });
   }
   const { week, title, status, agendaData } = req.body;
+  const resolvedWeek = week || getWeekKey();
+
+  // Pull in any Bishopric-routed GroupMe items that arrived before this
+  // agenda was created. Unlike /api/bishopric/agendas/generate (the AI
+  // path), this "blank" create path used to ignore bishopricRoutedItems
+  // entirely — so any item auto-routed from GroupMe *before* someone
+  // clicked "+ New Agenda" was silently dropped: it's already marked
+  // routed:true, so it never shows up in the manual inbox either, and
+  // nothing else ever re-checks for it. Items that arrive *after* the
+  // agenda exists are unaffected — the GroupMe webhook already live-
+  // appends those to any open draft for the matching week.
+  const routedItems = getAll("bishopricRoutedItems").filter(r => r.week === resolvedWeek);
+  const routedRoundTableItems = routedItems.map(r => ({
+    id: randomUUID(),
+    title: (r.summary || r.body || "").slice(0, 60),
+    raisedBy: r.fromName,
+    category: "ward-matter",
+    notes: r.body,
+  }));
+  const baseAgendaData = agendaData || {};
+  const mergedAgendaData = {
+    ...baseAgendaData,
+    roundTableItems: [...(baseAgendaData.roundTableItems || []), ...routedRoundTableItems],
+  };
+  const routedTopLevelItems = routedItems.map((r, idx) => ({
+    order: idx + 1,
+    title: r.summary || (r.body || "").slice(0, 60),
+    duration: 5, type: "discussion",
+    owner: r.fromName, notes: r.body,
+    fromText: true, collaborationFlag: false,
+  }));
+
   const saved = insert("bishopricAgendas", {
     id: randomUUID(),
-    week: week || getWeekKey(),
-    title: title || `Bishopric Meeting — ${week || getWeekKey()}`,
+    week: resolvedWeek,
+    title: title || `Bishopric Meeting — ${resolvedWeek}`,
     status: status || "draft",
-    agendaData: agendaData || {},
+    agendaData: mergedAgendaData,
+    items: routedTopLevelItems,
     generatedAt: new Date().toISOString(),
   });
   res.json(saved);
