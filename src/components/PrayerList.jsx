@@ -292,7 +292,8 @@ export default function PrayerList({ api, user, onReminderChange }) {
       {sheet.configured && sheet.lastSyncError && (
         <Banner tone="danger" action={<button className="btn btn-outline" onClick={sync}>Try again</button>}>
           Couldn't sync with the sheet: {sheet.lastSyncError}
-          {sheet.serviceAccountEmail && <div style={{ marginTop: 4 }}>Share the sheet with <b>{sheet.serviceAccountEmail}</b> as an Editor.</div>}
+          {sheet.serviceAccountEmail && /share|permission|does not have/i.test(sheet.lastSyncError) && !/turned off/i.test(sheet.lastSyncError) &&
+            <div style={{ marginTop: 4 }}>Share the sheet with <b>{sheet.serviceAccountEmail}</b> as an Editor.</div>}
         </Banner>
       )}
       {sheet.lastWriteError && !sheet.lastSyncError && (
