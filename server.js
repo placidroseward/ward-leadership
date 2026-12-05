@@ -12,6 +12,7 @@ import { sendPulse, sendBishopricPulse, sendToWardCouncil, sendToBishopric, pars
 import { generateAgenda, suggestGoals, suggestMissionActions, generateBishopricAgenda, routeSMS, parseSacramentEdit, summarizeInboxItem } from "./src/lib/claude.js";
 import { ALL_MEMBERS, ORG_CATALOG } from "./src/data/council.js";
 import { registerPrayerRoutes } from "./prayerRoutes.js";
+import { registerCallingsRoutes, handleSetApartMessage } from "./callingsRoutes.js";
 
 // Resolve an orgKey to its canonical { orgKey, org, orgColor } tuple.
 // Falls back to empty strings if the key isn't in the catalog.
@@ -485,6 +486,20 @@ app.post("/webhook/groupme/bishopric", async (req, res) => {
   const member = matchMember(name, memberList);
   const fromName = member?.name || name;
   const week = getWeekKey();
+
+  // "Jane Doe was set apart today" → tick Set Apart in Member Callings and
+  // reply in the chat. Anything else carries on to the normal routing below.
+  try {
+    const setApart = await handleSetApartMessage({ text: text.trim(), fromName });
+    if (setApart) {
+      console.log(`[GROUPME] Set-apart message from ${fromName} handled`);
+      try { await sendToBishopric(setApart.reply); }
+      catch (e) { console.error("[GROUPME REPLY]", e.message); }
+      return;
+    }
+  } catch (err) {
+    console.error("[CALLINGS GROUPME]", err.message);
+  }
 
   // AI route bishopric messages: "sacrament" (Sacrament Meeting announcement/
   // business), "bishopric" (Bishopric Meeting agenda item — default), or
@@ -1621,6 +1636,9 @@ app.delete("/api/minutes/:id", (req, res) => {
 
 // ─── PRAYER LIST (Bishopric) ──────────────────────────────────────────────────
 registerPrayerRoutes(app);
+
+// ─── MEMBER CALLINGS (Bishopric) ──────────────────────────────────────────────
+registerCallingsRoutes(app);
 
 // ─── DASHBOARD META API ────────────────────────────────────────────────────────
 app.get("/api/week", (req, res) => res.json({ week: getWeekKey() }));
