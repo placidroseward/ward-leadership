@@ -58,6 +58,14 @@ export function remove(collection, id) {
   writeDB(db);
 }
 
+// Replace a whole collection in one write (bulk updates like the prayer list).
+export function replaceAll(collection, items) {
+  const db = readDB();
+  db[collection] = items;
+  writeDB(db);
+  return items;
+}
+
 export function upsert(collection, id, item) {
   const existing = getById(collection, id);
   if (existing) return update(collection, id, item);

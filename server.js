@@ -11,6 +11,7 @@ import { getAll, insert, update, remove, getById, getWeekKey } from "./src/lib/s
 import { sendPulse, sendBishopricPulse, sendToWardCouncil, sendToBishopric, parsePulseResponse, matchMember } from "./groupme.js";
 import { generateAgenda, suggestGoals, suggestMissionActions, generateBishopricAgenda, routeSMS, parseSacramentEdit, summarizeInboxItem } from "./src/lib/claude.js";
 import { ALL_MEMBERS, ORG_CATALOG } from "./src/data/council.js";
+import { registerPrayerRoutes } from "./prayerRoutes.js";
 
 // Resolve an orgKey to its canonical { orgKey, org, orgColor } tuple.
 // Falls back to empty strings if the key isn't in the catalog.
@@ -1617,6 +1618,9 @@ app.delete("/api/minutes/:id", (req, res) => {
   remove("minutes", req.params.id);
   res.json({ ok: true });
 });
+
+// ─── PRAYER LIST (Bishopric) ──────────────────────────────────────────────────
+registerPrayerRoutes(app);
 
 // ─── DASHBOARD META API ────────────────────────────────────────────────────────
 app.get("/api/week", (req, res) => res.json({ week: getWeekKey() }));
