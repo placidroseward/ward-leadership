@@ -10,6 +10,7 @@ import BishopricAgendaBuilder from "./components/BishopricAgendaBuilder.jsx";
 import SacramentProgram from "./components/SacramentProgram.jsx";
 import WardCalendar from "./components/WardCalendar.jsx";
 import PrayerList from "./components/PrayerList.jsx";
+import MemberCallings from "./components/MemberCallings.jsx";
 
 const API = import.meta.env.VITE_API_URL || "";
 
@@ -36,6 +37,7 @@ const SUBTABS = {
     { id: "bishopric-agenda", label: "Agenda Builder" },
     { id: "sacrament-program", label: "Sacrament Program" },
     { id: "prayer-list", label: "Prayer List" },
+    { id: "member-callings", label: "Member Callings" },
     { id: "bishopric-notebook", label: "Notebook" },
   ],
 };
@@ -47,6 +49,8 @@ export default function App() {
   const [user, setUser] = useState(null);
   // Directory-upload reminder for the prayer-list owner only (see /api/prayer-reminder).
   const [prayerReminder, setPrayerReminder] = useState(null);
+  // People sustained 2+ weeks ago and not yet set apart (red dot on Member Callings).
+  const [callingsOverdue, setCallingsOverdue] = useState(0);
   const [authChecked, setAuthChecked] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [lightMode, setLightMode] = useState(() => localStorage.getItem("lightMode") === "1");
@@ -82,6 +86,12 @@ export default function App() {
       .then(r => r.json()).then(d => setPrayerReminder(d && d.show ? d : null)).catch(() => {});
   };
   useEffect(() => { checkPrayerReminder(); }, [user]);
+
+  useEffect(() => {
+    if (!user) { setCallingsOverdue(0); return; }
+    fetch(`${API}/api/member-callings/alerts`, { headers: { "x-user-id": user.id } })
+      .then(r => r.json()).then(d => setCallingsOverdue(d?.overdue || 0)).catch(() => {});
+  }, [user]);
 
   // Sync associated notebook URLs from the server so they're consistent
   // across devices/browsers, not just the one that saved them. If the
@@ -281,6 +291,9 @@ export default function App() {
                   onClick={() => handleTopTab(n.id)}>
                   <span className="nav-icon">{n.icon}</span>
                   {n.label}
+                  {n.id === "bishopric" && callingsOverdue > 0 && (
+                    <span className="alert-dot" title={`${callingsOverdue} not set apart after 2 weeks`}>{callingsOverdue}</span>
+                  )}
                 </button>
               ))}
             </nav>
@@ -293,6 +306,9 @@ export default function App() {
                     className={`subnav-btn${subTab === s.id ? " active" : ""}`}
                     onClick={() => setSubTab(s.id)}>
                     {s.label}
+                    {s.id === "member-callings" && callingsOverdue > 0 && (
+                      <span className="alert-dot" title={`${callingsOverdue} sustained more than 2 weeks ago and not set apart`}>{callingsOverdue}</span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -388,6 +404,7 @@ export default function App() {
               {topTab === "bishopric" && subTab === "bishopric-agenda" && <BishopricAgendaBuilder api={API} week={week} />}
               {topTab === "bishopric" && subTab === "sacrament-program" && <SacramentProgram api={API} />}
               {topTab === "bishopric" && subTab === "prayer-list" && <PrayerList api={API} user={user} onReminderChange={checkPrayerReminder} />}
+              {topTab === "bishopric" && subTab === "member-callings" && <MemberCallings api={API} user={user} onAlertsChange={setCallingsOverdue} />}
               {topTab === "bishopric" && subTab === "bishopric-notebook" && (
                 <div style={{ padding: 32, maxWidth: 640 }}>
                   <div style={{ fontSize: 10, letterSpacing: "0.15em", textTransform: "uppercase", color: "var(--text-muted)", fontFamily: "var(--font-mono)", marginBottom: 16 }}>
@@ -527,6 +544,7 @@ function getStyles(lm) {
     .subnav-btn { padding: 6px 16px; background: none; border: none; border-bottom: 2px solid transparent; color: var(--text-muted); font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.15em; text-transform: uppercase; cursor: pointer; transition: all 0.15s; margin-bottom: -1px; }
     .subnav-btn:hover { color: var(--text-dim); }
     .subnav-btn.active { color: var(--text-dim); border-bottom-color: var(--gold); }
+    .alert-dot { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; margin-left: 6px; border-radius: 8px; background: #D64545; color: #fff; font-size: 9px; font-weight: 600; letter-spacing: 0; vertical-align: middle; }
 
     .main { flex: 1; overflow: hidden; display: flex; flex-direction: column; }
 

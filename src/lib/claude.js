@@ -474,3 +474,34 @@ Return only valid JSON:
     return empty;
   }
 }
+
+// Reads a Bishopric GroupMe message that mentions "set apart" and decides
+// whether it reports that someone HAS been set apart (not a plan or a
+// reminder). Returns the people named, with the calling when the message says.
+export async function parseSetApartMessage({ body, fromName, candidates = [] }) {
+  const list = candidates.slice(0, 80).map(c => `- ${c.firstName} ${c.lastName}: ${c.calling}`).join("\n");
+  const prompt = `A member of a ward bishopric (The Church of Jesus Christ of Latter-day Saints) posted this in the bishopric group chat:
+
+From ${fromName}: "${body}"
+
+Decide whether the message reports that one or more people HAVE ALREADY BEEN set apart in their callings (e.g. "Set apart Jane Doe today", "Brother Smith was set apart as Sunday School teacher", "Got the Jensens set apart after church"). Plans, requests, reminders and questions ("need to set apart...", "can someone set apart...", "who still needs to be set apart?") do NOT count.
+
+People currently waiting to be set apart (for spelling reference only):
+${list || "(none listed)"}
+
+Return only valid JSON:
+{ "completed": true | false, "people": [ { "name": "name as written, keeping Brother/Sister if used", "calling": "calling if mentioned, else null" } ] }`;
+
+  const response = await getClient().messages.create({
+    model: "claude-sonnet-4-6",
+    max_tokens: 300,
+    messages: [{ role: "user", content: prompt }],
+  });
+  const text = response.content[0]?.text || "{}";
+  const clean = text.replace(/```json|```/g, "").trim();
+  const parsed = JSON.parse(clean);
+  return {
+    completed: parsed.completed === true,
+    people: Array.isArray(parsed.people) ? parsed.people.filter(p => p && p.name) : [],
+  };
+}

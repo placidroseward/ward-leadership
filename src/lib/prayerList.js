@@ -386,7 +386,7 @@ export async function parseDirectoryPdf(buffer) {
 // Join the text pieces of one cell: lines top-to-bottom, pieces left-to-right.
 // PDF text often splits a word at an accented letter ("Elys" "é" "e"), so a
 // space is only added where there's a visible gap.
-function joinCell(parts) {
+export function joinCell(parts) {
   const lines = [];
   for (const it of parts.slice().sort((u, v) => v.y - u.y || u.x - v.x)) {
     const line = lines.find(l => Math.abs(l.y - it.y) < 2);
