@@ -49,6 +49,7 @@ const FILTERS = [
   { id: "never", label: "Never prayed" },
   { id: "dns", label: "Do not select" },
   { id: "unable", label: "Unable/Unwilling" },
+  { id: "deferred", label: "Deferred" },
   { id: "all", label: "Everyone in directory" },
   { id: "gone", label: "Not in directory" },
 ];
@@ -71,6 +72,7 @@ export default function PrayerList({ api, user, onReminderChange }) {
   const [upload, setUpload] = useState(null);           // { stage, preview, error }
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [unmatchedOpen, setUnmatchedOpen] = useState(false);
+  const [deferring, setDeferring] = useState(null);     // { id, name, deferredUntil, deferNote }
   const fileRef = useRef(null);
 
   const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(null), 3500); };
@@ -159,6 +161,17 @@ export default function PrayerList({ api, user, onReminderChange }) {
     setBusy(null);
   };
 
+  const saveDeferral = async (id, deferredUntil, deferNote) => {
+    setBusy(`defer-${id}`);
+    try {
+      await call(`/members/${id}`, { method: "PATCH", body: JSON.stringify({ deferredUntil, deferNote }) });
+      await refreshAll();
+      setDeferring(null);
+      showToast(deferredUntil ? `Deferred until ${fmtDate(deferredUntil)}. They'll be suggested again after that.` : "Deferral ended. They can be suggested again.");
+    } catch (e) { showToast(e.message); }
+    setBusy(null);
+  };
+
   const patchMember = async (id, patch, msg) => {
     try { await call(`/members/${id}`, { method: "PATCH", body: JSON.stringify(patch) }); await refreshAll(); if (msg) showToast(msg); }
     catch (e) { showToast(e.message); }
@@ -223,6 +236,7 @@ export default function PrayerList({ api, user, onReminderChange }) {
       if (filter === "never" && (m.lastPrayed || m.doNotSelect.length)) return false;
       if (filter === "dns" && !m.doNotSelect.length) return false;
       if (filter === "unable" && !m.unable) return false;
+      if (filter === "deferred" && !m.deferredUntil) return false;
       if (q && !(`${m.name} ${m.fullName} ${m.phone} ${m.email}`.toLowerCase().includes(q))) return false;
       return true;
     });
@@ -251,6 +265,7 @@ export default function PrayerList({ api, user, onReminderChange }) {
       never: inDir.filter(x => !x.lastPrayed && !x.doNotSelect.length).length,
       dns: inDir.filter(x => x.doNotSelect.length).length,
       unable: inDir.filter(x => x.unable).length,
+      deferred: inDir.filter(x => x.deferredUntil).length,
       all: inDir.length,
       gone: m.length - inDir.length,
     };
@@ -340,7 +355,8 @@ export default function PrayerList({ api, user, onReminderChange }) {
                 : sugg?.error ? <div style={{ color: "var(--danger)" }}>{sugg.error}</div>
                 : sugg && <Suggestions s={sugg} busy={busy} showMore={showMore} setShowMore={setShowMore}
                     members={memberOptions} onAcceptName={acceptName}
-                    onAccept={accept} onDecline={decline} onUnable={(id) => setUnable(id, true)} onUndecline={undecline} sheetConfigured={sheet.configured} />}
+                    onAccept={accept} onDecline={decline} onUnable={(id) => setUnable(id, true)} onUndecline={undecline} sheetConfigured={sheet.configured}
+                    onDefer={(p) => setDeferring({ id: p.id, name: p.name })} />}
             </div>
           </div>
 
@@ -390,7 +406,9 @@ export default function PrayerList({ api, user, onReminderChange }) {
                 <tbody>
                   {rows.map(m => (
                     <MemberRow key={m.id} m={m} open={expanded === m.id} onToggle={() => setExpanded(e => e === m.id ? null : m.id)}
-                      onUnable={(v) => setUnable(m.id, v)} busy={busy === `unable-${m.id}`} onPatch={(p, msg) => patchMember(m.id, p, msg)} />
+                      onUnable={(v) => setUnable(m.id, v)} busy={busy === `unable-${m.id}`} onPatch={(p, msg) => patchMember(m.id, p, msg)}
+                      onDefer={() => setDeferring({ id: m.id, name: m.name, deferredUntil: m.deferredUntil, deferNote: m.deferNote })}
+                      onEndDefer={() => saveDeferral(m.id, null, "")} />
                   ))}
                   {!rows.length && <tr><td colSpan={COLS.length} style={{ textAlign: "center", color: "var(--text-muted)", padding: 24 }}>No one matches.</td></tr>}
                 </tbody>
@@ -400,6 +418,7 @@ export default function PrayerList({ api, user, onReminderChange }) {
         </>
       )}
 
+      {deferring && <DeferModal d={deferring} busy={busy === `defer-${deferring.id}`} onClose={() => setDeferring(null)} onSave={(until, note) => saveDeferral(deferring.id, until, note)} />}
       {upload && <UploadModal upload={upload} setUpload={setUpload} onCommit={commitUpload} onPick={() => fileRef.current?.click()} />}
       {settingsOpen && <SettingsModal data={data} onClose={() => setSettingsOpen(false)} onSave={async (body) => {
         try { setData(await call("/settings", { method: "PUT", body: JSON.stringify(body) })); setSettingsOpen(false); await loadSuggestions(); onReminderChange?.(); showToast("Settings saved"); }
@@ -443,7 +462,7 @@ function Banner({ tone, children, action }) {
   );
 }
 
-function Person({ p, slot, busy, onAccept, onDecline, onUnable, sheetConfigured, label }) {
+function Person({ p, slot, busy, onAccept, onDecline, onUnable, onDefer, sheetConfigured, label }) {
   if (!p) return null;
   return (
     <div className="pl-person">
@@ -461,6 +480,7 @@ function Person({ p, slot, busy, onAccept, onDecline, onUnable, sheetConfigured,
         <div className="pl-actions">
           {sheetConfigured && <button className="btn btn-gold" disabled={!!busy} onClick={() => onAccept(p.id, slot)} title="They said yes: add their name to the sheet">✓ Said yes</button>}
           <button className="btn btn-outline" disabled={!!busy} onClick={() => onDecline(p.id)} title="Skip them for this Sunday only">Decline</button>
+          {onDefer && <button className="btn btn-outline" disabled={!!busy} onClick={() => onDefer(p)} title="Skip them for a while (e.g. serving a mission). They come back on their own.">Defer</button>}
           <button className="btn btn-danger" disabled={!!busy} onClick={() => onUnable(p.id)} title="They can't or don't want to pray. Stop suggesting them.">Unable/Unwilling</button>
         </div>
       )}
@@ -468,8 +488,8 @@ function Person({ p, slot, busy, onAccept, onDecline, onUnable, sheetConfigured,
   );
 }
 
-function Suggestions({ s, busy, showMore, setShowMore, onAccept, onDecline, onUnable, onUndecline, sheetConfigured, members, onAcceptName }) {
-  const act = { busy, onAccept, onDecline, onUnable, sheetConfigured };
+function Suggestions({ s, busy, showMore, setShowMore, onAccept, onDecline, onUnable, onUndecline, sheetConfigured, members, onAcceptName, onDefer }) {
+  const act = { busy, onAccept, onDecline, onUnable, onDefer, sheetConfigured };
   const bothFilled = s.filled.opening && s.filled.closing;
   const speakerNames = new Set(s.speakers.map(sp => (sp.name || "").toLowerCase()).filter(Boolean));
   return (
@@ -601,12 +621,12 @@ function PickSomeone({ slot, label, current, members, sunday, speakerNames, busy
   );
 }
 
-function MemberRow({ m, open, onToggle, onUnable, busy, onPatch }) {
+function MemberRow({ m, open, onToggle, onUnable, busy, onPatch, onDefer, onEndDefer }) {
   const [family, setFamily] = useState(m.familyLabel);
   const [aliases, setAliases] = useState(m.aliases.join(", "));
   const [note, setNote] = useState(m.unableNote);
   useEffect(() => { setFamily(m.familyLabel); setAliases(m.aliases.join(", ")); setNote(m.unableNote); }, [m.familyLabel, m.aliases.join("|"), m.unableNote]);
-  const other = m.doNotSelect.filter(r => r !== "Unable/Unwilling");
+  const other = m.doNotSelect.filter(r => r !== "Unable/Unwilling" && !r.startsWith("Deferred"));
 
   return (
     <>
@@ -626,6 +646,7 @@ function MemberRow({ m, open, onToggle, onUnable, busy, onPatch }) {
             <input type="checkbox" checked={m.unable} disabled={busy} onChange={e => onUnable(e.target.checked)} />
             {m.unable && <span className="pl-chip red">Unable</span>}
           </label>
+          {m.deferredUntil && <span className="pl-chip gold" title={m.deferNote || "Deferred"}>Deferred until {fmtDate(m.deferredUntil)}{m.deferNote ? ` · ${m.deferNote}` : ""}</span>}
           {other.map(r => <span key={r} className="pl-chip red">{r}</span>)}
           {m.scheduled && <span className="pl-chip gold">Scheduled {fmtShort(m.scheduled.date)}</span>}
         </td>
@@ -653,6 +674,15 @@ function MemberRow({ m, open, onToggle, onUnable, busy, onPatch }) {
                   onBlur={() => aliases !== m.aliases.join(", ") && onPatch({ aliases: aliases.split(",").map(s => s.trim()).filter(Boolean) }, "Saved, re-matching the sheet")} />
               </div>
             </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 11, marginTop: 6 }}>
+              <span className="label" style={{ display: "inline", margin: 0 }}>Deferral</span>
+              {m.deferredUntil
+                ? <><span style={{ color: "var(--text)" }}>Deferred until {fmtDate(m.deferredUntil)}{m.deferNote ? ` (${m.deferNote})` : ""}</span>
+                    <button className="btn btn-ghost" style={{ padding: "2px 8px", fontSize: 10 }} onClick={onDefer}>Change</button>
+                    <button className="btn btn-outline" style={{ padding: "2px 8px", fontSize: 10 }} onClick={onEndDefer}>End now</button></>
+                : <><span style={{ color: "var(--text-muted)" }}>Not deferred</span>
+                    <button className="btn btn-outline" style={{ padding: "2px 8px", fontSize: 10 }} onClick={onDefer}>Defer…</button></>}
+            </div>
             <div style={{ fontSize: 11, color: "var(--text-dim)", marginTop: 6 }}>
               <span className="label" style={{ display: "inline", marginRight: 6 }}>History</span>
               {m.history.length ? m.history.map(h => `${fmtDate(h.date)} (${h.role === "opening" ? "opening" : "closing"})`).join(" · ") : "No prayers on record since 2020"}
@@ -661,6 +691,59 @@ function MemberRow({ m, open, onToggle, onUnable, busy, onPatch }) {
         </tr>
       )}
     </>
+  );
+}
+
+// Defer someone for a while: they stay on the list and come back into the
+// suggestions on their own once the date passes.
+const DEFER_PRESETS = [
+  { label: "1 month", months: 1 }, { label: "3 months", months: 3 }, { label: "6 months", months: 6 },
+  { label: "1 year", months: 12 }, { label: "18 months", months: 18 }, { label: "2 years", months: 24 },
+];
+function addMonthsISO(months) {
+  const d = new Date(); d.setHours(12, 0, 0, 0);
+  d.setMonth(d.getMonth() + months);
+  return localISO(d);
+}
+function DeferModal({ d, busy, onClose, onSave }) {
+  const [until, setUntil] = useState(d.deferredUntil || addMonthsISO(3));
+  const [note, setNote] = useState(d.deferNote || "");
+  const today = localISO();
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(until) && until > today;
+  return (
+    <div className="pl-modal-bg" onClick={e => e.target === e.currentTarget && !busy && onClose()}>
+      <div className="panel pl-modal" style={{ maxWidth: 460 }}>
+        <div className="panel-header">
+          <div className="panel-title">Defer {d.name}</div>
+          <button className="btn btn-ghost" onClick={onClose} disabled={busy}>✕</button>
+        </div>
+        <div className="panel-body" style={{ fontSize: 12, display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ color: "var(--text-muted)" }}>They won't be suggested until this date, then they come back on their own. Nothing else about them changes.</div>
+          <div>
+            <label className="label">For how long</label>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {DEFER_PRESETS.map(p => {
+                const iso = addMonthsISO(p.months);
+                return <button key={p.label} className={`btn ${until === iso ? "btn-gold" : "btn-outline"}`} style={{ padding: "4px 10px", fontSize: 10 }} onClick={() => setUntil(iso)}>{p.label}</button>;
+              })}
+            </div>
+          </div>
+          <div>
+            <label className="label">Or until a date</label>
+            <input className="input" type="date" min={today} value={until} onChange={e => setUntil(e.target.value)} style={{ maxWidth: 200 }} />
+            {valid && <div style={{ fontSize: 11, color: "var(--text-dim)", marginTop: 4 }}>Back in the suggestions after {fmtDate(until)}.</div>}
+          </div>
+          <div>
+            <label className="label">Reason (optional)</label>
+            <input className="input" value={note} maxLength={200} placeholder="e.g. Serving a mission" onChange={e => setNote(e.target.value)} />
+          </div>
+          <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+            <button className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
+            <button className="btn btn-gold" onClick={() => onSave(until, note.trim())} disabled={busy || !valid}>{busy ? <span className="spinner" /> : null} Defer</button>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 

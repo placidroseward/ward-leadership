@@ -441,6 +441,8 @@ export function standingExclusions(m, { today, settings, bishopricIds }) {
   const reasons = [];
   const age = ageOn(m.birthDate, today) ?? m.directoryAge;
   if (m.unable) reasons.push("Unable/Unwilling");
+  // Deferred (e.g. serving a mission): skipped until the date, then back in.
+  if (m.deferredUntil && m.deferredUntil > today) reasons.push(`Deferred until ${formatDisplayDate(m.deferredUntil)}`);
   if (m.inDirectory === false) reasons.push("Not in directory");
   if (age !== null && age !== undefined && age < settings.minAge) reasons.push(`Under ${settings.minAge}`);
   if (bishopricIds?.has(m.id)) reasons.push("Bishopric");
@@ -618,7 +620,7 @@ export function suggestPrayers({ members, meeting, sunday, today, settings = DEF
 
   const exclusionCounts = {};
   for (const m of members) for (const r of weekReasons(m)) {
-    const k = r.startsWith("Already scheduled") ? "Already scheduled" : r;
+    const k = r.startsWith("Already scheduled") ? "Already scheduled" : r.startsWith("Deferred") ? "Deferred" : r;
     exclusionCounts[k] = (exclusionCounts[k] || 0) + 1;
   }
 

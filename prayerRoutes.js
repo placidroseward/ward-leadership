@@ -84,6 +84,7 @@ function present(members, st = getState()) {
       gender: m.gender, age: s.age, birthDate: m.birthDate,
       phone: m.phone, email: m.email,
       unable: !!m.unable, unableNote: m.unableNote || "",
+      deferredUntil: m.deferredUntil && m.deferredUntil > c.today ? m.deferredUntil : null, deferNote: m.deferNote || "",
       lastPrayed: s.lastPrayed, lastRole: s.lastRole, daysSince: s.daysSince,
       scheduled: s.scheduled, timesPrayed: s.timesPrayed,
       doNotSelect: s.exclusions, inDirectory: m.inDirectory !== false,
@@ -352,6 +353,15 @@ export function registerPrayerRoutes(app) {
     const patch = {};
     if ("unable" in req.body) { patch.unable = !!req.body.unable; patch.unableAt = new Date().toISOString(); patch.unableBy = req.user.id; }
     if ("unableNote" in req.body) patch.unableNote = String(req.body.unableNote || "").slice(0, 300);
+    if ("deferredUntil" in req.body) {
+      const d = req.body.deferredUntil;
+      if (d !== null && !/^\d{4}-\d{2}-\d{2}$/.test(String(d))) return res.status(400).json({ error: "deferredUntil must be YYYY-MM-DD or null" });
+      patch.deferredUntil = d || null;
+      patch.deferredAt = d ? new Date().toISOString() : null;
+      patch.deferredBy = d ? req.user.id : null;
+      if (!d) patch.deferNote = "";
+    }
+    if ("deferNote" in req.body) patch.deferNote = String(req.body.deferNote || "").slice(0, 200);
     if ("familyLabel" in req.body) patch.familyLabel = String(req.body.familyLabel || "").trim().slice(0, 60);
     if ("aliases" in req.body && Array.isArray(req.body.aliases)) patch.aliases = req.body.aliases.map(String).map(s => s.trim()).filter(Boolean).slice(0, 10);
     update(MEMBERS, m.id, patch);
