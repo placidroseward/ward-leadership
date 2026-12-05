@@ -240,7 +240,9 @@ export function registerPrayerRoutes(app) {
   r.use(requireBishopricTab);
 
   r.get("/", async (req, res) => {
-    syncIfStale().catch(() => {});   // don't make the page wait on Google
+    // Wait (briefly) for a fresh read of the sheet so Last Prayed is current on
+    // the first view; if Google is slow, answer with what we have.
+    await Promise.race([syncIfStale().catch(() => {}), new Promise(r => setTimeout(r, 8000))]);
     res.json(listPayload(req.user));
   });
 

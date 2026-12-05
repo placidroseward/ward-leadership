@@ -27,8 +27,17 @@ async function client() {
 }
 
 // Friendlier errors for the most common setup problem.
+export function serviceAccountProject() {
+  try { return JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_KEY || "{}").project_id || null; } catch { return null; }
+}
+
 function explain(err) {
   const msg = err?.errors?.[0]?.message || err?.message || String(err);
+  // The service account's Google Cloud project doesn't have the Sheets API on.
+  if (/has not been used|is disabled|SERVICE_DISABLED|accessNotConfigured/i.test(msg)) {
+    const proj = serviceAccountProject();
+    return new Error(`Google Sheets is turned off for the app's Google account. Turn it on at https://console.cloud.google.com/apis/library/sheets.googleapis.com${proj ? `?project=${proj}` : ""} (click Enable), wait a minute, then click Sync sheet.`);
+  }
   if (/permission|403|does not have/i.test(msg)) {
     return new Error(`The app can't open the sheet. Share it with ${serviceAccountEmail() || "the service account"} as an Editor. (${msg})`);
   }
