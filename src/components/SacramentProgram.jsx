@@ -416,6 +416,48 @@ function ProgramLine({ label, value, hymn }) {
   );
 }
 
+// Opening / Closing Prayer: shows the sheet's name, with a pencil to type any
+// name (a visitor, a child, anyone not on the Prayer List). Saving writes it
+// to the Sacrament Meeting sheet, the same cell the Prayer List fills in.
+function PrayerLine({ label, value, onSave }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value || "");
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState(null);
+  useEffect(() => { if (!editing) setDraft(value || ""); }, [value, editing]);
+
+  const save = async () => {
+    setSaving(true); setErr(null);
+    try { await onSave(draft.trim()); setEditing(false); }
+    catch (e) { setErr(e.message); }
+    setSaving(false);
+  };
+
+  if (editing) {
+    return (
+      <div style={{ marginBottom: 6 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <span style={{ fontSize: 10, color: "var(--text-muted)", flexShrink: 0 }}>{label}</span>
+          <input className="input" autoFocus style={{ fontSize: 11, padding: "3px 8px", flex: 1 }} placeholder="Any name, e.g. a visitor"
+            value={draft} onChange={e => setDraft(e.target.value)}
+            onKeyDown={e => { if (e.key === "Enter") save(); if (e.key === "Escape") { setEditing(false); setErr(null); } }} />
+          <button className="btn btn-gold" style={{ fontSize: 9, padding: "3px 8px" }} onClick={save} disabled={saving}>{saving ? <span className="spinner" /> : "Save"}</button>
+          <button className="btn btn-ghost" style={{ fontSize: 9, padding: "3px 6px" }} onClick={() => { setEditing(false); setErr(null); }} disabled={saving}>✕</button>
+        </div>
+        {err && <div style={{ fontSize: 10, color: "var(--danger)", marginTop: 3 }}>{err}</div>}
+        <div style={{ fontSize: 9, color: "var(--text-muted)", marginTop: 3 }}>Saves to the Sacrament Meeting sheet. Leave it blank to clear it.</div>
+      </div>
+    );
+  }
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 5, gap: 8 }}>
+      <span style={{ fontSize: 10, color: "var(--text-muted)", flexShrink: 0 }}>{label}</span>
+      <span style={{ fontSize: 12, color: value ? "var(--text)" : "var(--text-muted)", textAlign: "right", flex: 1, fontStyle: value ? "normal" : "italic" }}>{value || "not set"}</span>
+      {onSave && <button className="btn btn-ghost" style={{ fontSize: 10, padding: "0 6px" }} title={`Type a name for the ${label.toLowerCase()}`} onClick={() => setEditing(true)}>✎</button>}
+    </div>
+  );
+}
+
 function Notice({ children }) {
   return <div style={{ fontSize: 11, fontStyle: "italic", color: "var(--text-muted)", marginBottom: 5, paddingLeft: 4 }}>{children}</div>;
 }
@@ -489,7 +531,14 @@ function RecordForm({ type, record, onChange, onRemove, onPostpone }) {
 }
 
 // ─── Main Component ───────────────────────────────────────────────────────────
-export default function SacramentProgram({ api }) {
+// The published sheet CSV can take a few minutes to show a change, so a name
+// saved from here is shown right away until the sheet catches up.
+const PRAYER_OVERRIDES_KEY = "sp_prayer_overrides";
+function loadPrayerOverrides() {
+  try { return JSON.parse(localStorage.getItem(PRAYER_OVERRIDES_KEY) || "{}"); } catch { return {}; }
+}
+
+export default function SacramentProgram({ api, user }) {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -621,7 +670,31 @@ export default function SacramentProgram({ api }) {
     }
   };
 
-  const selected = rows.find(r => r["__date"] === selectedDate);
+  const sheetRow = rows.find(r => r["__date"] === selectedDate);
+  const [prayerOverrides, setPrayerOverrides] = useState(loadPrayerOverrides);
+  const prayerCol = { opening: "Opening Prayer", closing: "Benediction" };
+  const selectedKey = toSundayKey(selectedDate);
+  const shownPrayer = (slot) => {
+    const sheetVal = sheetRow?.[prayerCol[slot]] || "";
+    const o = prayerOverrides[`${selectedKey}|${slot}`];
+    // Use the saved name only while the sheet still shows what it said before.
+    return o && o.basedOn === sheetVal ? o.value : sheetVal;
+  };
+  const selected = sheetRow ? { ...sheetRow, "Opening Prayer": shownPrayer("opening"), "Benediction": shownPrayer("closing") } : sheetRow;
+  const savePrayer = user && selectedKey ? async (slot, name) => {
+    const res = await fetch(`${api}/api/prayer-list/accept`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-user-id": user.id },
+      body: JSON.stringify({ sunday: selectedKey, slot, name, force: true }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `Couldn't save (${res.status})`);
+    const next = { ...loadPrayerOverrides(), [`${selectedKey}|${slot}`]: { value: name, basedOn: sheetRow?.[prayerCol[slot]] || "", at: Date.now() } };
+    // Drop anything older than a day.
+    for (const [k, v] of Object.entries(next)) if (Date.now() - (v.at || 0) > 86400000) delete next[k];
+    localStorage.setItem(PRAYER_OVERRIDES_KEY, JSON.stringify(next));
+    setPrayerOverrides(next);
+  } : null;
   const fast = selected && isFastSunday(selected);
   const stake = selected && isStakeConference(selected);
 
@@ -814,7 +887,7 @@ export default function SacramentProgram({ api }) {
 
                 <SectionHeading>Opening</SectionHeading>
                 <ProgramLine label="Opening Hymn" value={hymnDisplay(selected["Opening Hymn"])} hymn />
-                <ProgramLine label="Opening Prayer" value={selected["Opening Prayer"]} />
+                <PrayerLine label="Opening Prayer" value={selected["Opening Prayer"]} onSave={savePrayer && (v => savePrayer("opening", v))} />
                 <Divider />
 
                 <SectionHeading>Ward Business</SectionHeading>
@@ -901,7 +974,7 @@ export default function SacramentProgram({ api }) {
 
                 <SectionHeading>Closing</SectionHeading>
                 <ProgramLine label="Closing Hymn" value={closingHymn} hymn />
-                <ProgramLine label="Closing Prayer" value={selected["Benediction"]} />
+                <PrayerLine label="Closing Prayer" value={selected["Benediction"]} onSave={savePrayer && (v => savePrayer("closing", v))} />
 
               </div>
             )}

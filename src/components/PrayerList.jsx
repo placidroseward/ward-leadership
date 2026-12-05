@@ -148,6 +148,17 @@ export default function PrayerList({ api, user, onReminderChange }) {
     setBusy(null);
   };
 
+  // Anyone not on the list: a visitor, a child under the minimum age…
+  const acceptName = async (name, slot) => {
+    setBusy(`accept-name-${slot}`);
+    try {
+      const r = await call("/accept", { method: "POST", body: JSON.stringify({ sunday, slot, name, force: true }) });
+      showToast(`Added ${r.wrote} to the sheet (${slot === "opening" ? "Opening Prayer" : "Benediction"}, ${fmtShort(sunday)})`);
+      await refreshAll();
+    } catch (e) { showToast(e.message); }
+    setBusy(null);
+  };
+
   const patchMember = async (id, patch, msg) => {
     try { await call(`/members/${id}`, { method: "PATCH", body: JSON.stringify(patch) }); await refreshAll(); if (msg) showToast(msg); }
     catch (e) { showToast(e.message); }
@@ -328,6 +339,7 @@ export default function PrayerList({ api, user, onReminderChange }) {
               {suggLoading && !sugg ? <div style={{ color: "var(--text-muted)" }}><span className="spinner" /> Working it out…</div>
                 : sugg?.error ? <div style={{ color: "var(--danger)" }}>{sugg.error}</div>
                 : sugg && <Suggestions s={sugg} busy={busy} showMore={showMore} setShowMore={setShowMore}
+                    members={memberOptions} onAcceptName={acceptName}
                     onAccept={accept} onDecline={decline} onUnable={(id) => setUnable(id, true)} onUndecline={undecline} sheetConfigured={sheet.configured} />}
             </div>
           </div>
@@ -408,6 +420,10 @@ export default function PrayerList({ api, user, onReminderChange }) {
         .pl-actions { display: flex; gap: 4px; flex-wrap: wrap; }
         .pl-actions .btn { padding: 4px 8px; font-size: 10px; }
         .pl-link { color: var(--gold); text-decoration: none; }
+        .pl-pick-wrap { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+        .pl-pick-results { margin-top: 6px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface2); padding: 4px 8px; }
+        .pl-pick-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; font-size: 12px; }
+        .pl-pick-row + .pl-pick-row { border-top: 1px solid var(--border); }
         .pl-modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 900; display: flex; align-items: center; justify-content: center; padding: 16px; }
         .pl-modal { width: 100%; max-width: 640px; max-height: 88vh; display: flex; flex-direction: column; }
         @media (max-width: 768px) { .prayer-list { padding: 12px 12px 90px !important; } }
@@ -452,11 +468,18 @@ function Person({ p, slot, busy, onAccept, onDecline, onUnable, sheetConfigured,
   );
 }
 
-function Suggestions({ s, busy, showMore, setShowMore, onAccept, onDecline, onUnable, onUndecline, sheetConfigured }) {
+function Suggestions({ s, busy, showMore, setShowMore, onAccept, onDecline, onUnable, onUndecline, sheetConfigured, members, onAcceptName }) {
   const act = { busy, onAccept, onDecline, onUnable, sheetConfigured };
   const bothFilled = s.filled.opening && s.filled.closing;
+  const speakerNames = new Set(s.speakers.map(sp => (sp.name || "").toLowerCase()).filter(Boolean));
   return (
     <div>
+      {sheetConfigured && (
+        <div className="pl-pick-wrap">
+          <PickSomeone slot="opening" label="Opening prayer" current={s.filled.opening?.name} members={members} sunday={s.sunday} speakerNames={speakerNames} busy={busy} onAccept={onAccept} onAcceptName={onAcceptName} />
+          <PickSomeone slot="closing" label="Benediction" current={s.filled.closing?.name} members={members} sunday={s.sunday} speakerNames={speakerNames} busy={busy} onAccept={onAccept} onAcceptName={onAcceptName} />
+        </div>
+      )}
       <div style={{ display: "flex", gap: 18, flexWrap: "wrap", fontSize: 11, color: "var(--text-dim)", marginBottom: 14 }}>
         <div><span className="label" style={{ display: "inline", marginRight: 6 }}>Opening</span>{s.filled.opening ? s.filled.opening.name : <i style={{ color: "var(--text-muted)" }}>open</i>}</div>
         <div><span className="label" style={{ display: "inline", marginRight: 6 }}>Benediction</span>{s.filled.closing ? s.filled.closing.name : <i style={{ color: "var(--text-muted)" }}>open</i>}</div>
@@ -512,6 +535,66 @@ function Suggestions({ s, busy, showMore, setShowMore, onAccept, onDecline, onUn
           Declined for {fmtShort(s.sunday)}: {s.declined.map((d, i) => (
             <span key={d.id}>{i ? ", " : ""}{d.name} <a href="#" className="pl-link" onClick={e => { e.preventDefault(); onUndecline(d.id); }}>undo</a></span>
           ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// "Pick someone yourself": search everyone on the list (warnings shown but
+// nobody blocked), or use a typed name for someone who isn't on it.
+function PickSomeone({ slot, label, current, members, sunday, speakerNames, busy, onAccept, onAcceptName }) {
+  const [q, setQ] = useState("");
+  const query = q.trim().toLowerCase();
+  const results = useMemo(() => {
+    if (query.length < 2) return [];
+    const words = query.split(/\s+/);
+    return members.filter(m => {
+      const hay = `${m.name} ${m.fullName} ${(m.aliases || []).join(" ")}`.toLowerCase();
+      return words.every(w => hay.includes(w));
+    }).slice(0, 8);
+  }, [members, query]);
+  const isBusy = typeof busy === "string" && busy.startsWith("accept");
+
+  const warnings = (m) => {
+    const w = [...(m.doNotSelect || [])];
+    if (speakerNames.has((m.fullName || "").toLowerCase())) w.push("Speaking this week");
+    if (m.scheduled) w.push(m.scheduled.date === sunday ? "Already praying this week" : `Scheduled ${fmtShort(m.scheduled.date)}`);
+    if (m.daysSince !== null && m.daysSince !== undefined && m.daysSince < 90) w.push(`Prayed ${m.daysSince} days ago`);
+    return w;
+  };
+  const pick = async (fn) => { await fn(); setQ(""); };
+
+  return (
+    <div className="pl-pick">
+      <div className="label" style={{ marginBottom: 4 }}>{label}: pick someone yourself</div>
+      <input className="input" placeholder="Search a name, or type anyone (visitor, child)…" value={q} onChange={e => setQ(e.target.value)} />
+      {query && (
+        <div className="pl-pick-results">
+          {results.map(m => {
+            const w = warnings(m);
+            return (
+              <div key={m.id} className="pl-pick-row">
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ color: "var(--text)" }}>{m.name} <span style={{ color: "var(--text-muted)", fontSize: 10 }}>{m.gender}{m.age != null ? ` · ${m.age}` : ""}</span></div>
+                  <div style={{ fontSize: 10, color: "var(--text-dim)" }}>
+                    {m.lastPrayed ? `Last prayed ${fmtDate(m.lastPrayed)}` : "Has never prayed"}
+                    {w.map(x => <span key={x} className="pl-chip red">{x}</span>)}
+                  </div>
+                </div>
+                <button className="btn btn-gold" style={{ padding: "3px 8px", fontSize: 9, flexShrink: 0 }} disabled={isBusy}
+                  title={current ? `Replaces ${current}` : "They said yes: add their name to the sheet"}
+                  onClick={() => pick(() => onAccept(m.id, slot, !!current))}>✓ Said yes</button>
+              </div>
+            );
+          })}
+          {query.length >= 2 && !results.length && <div style={{ fontSize: 11, color: "var(--text-muted)", padding: "4px 2px" }}>No one on the list matches.</div>}
+          <div className="pl-pick-row" style={{ borderTop: results.length ? "1px dashed var(--border)" : "none" }}>
+            <div style={{ fontSize: 11, color: "var(--text-dim)", minWidth: 0 }}>Use "<b style={{ color: "var(--text)" }}>{q.trim()}</b>" as typed <span style={{ color: "var(--text-muted)" }}>(not on the list)</span></div>
+            <button className="btn btn-outline" style={{ padding: "3px 8px", fontSize: 9, flexShrink: 0 }} disabled={isBusy}
+              title={current ? `Replaces ${current}` : "Write this name in the sheet"}
+              onClick={() => pick(() => onAcceptName(q.trim(), slot))}>✓ Said yes</button>
+          </div>
         </div>
       )}
     </div>

@@ -291,9 +291,6 @@ export default function App() {
                   onClick={() => handleTopTab(n.id)}>
                   <span className="nav-icon">{n.icon}</span>
                   {n.label}
-                  {n.id === "bishopric" && callingsOverdue > 0 && (
-                    <span className="alert-dot" title={`${callingsOverdue} not set apart after 2 weeks`}>{callingsOverdue}</span>
-                  )}
                 </button>
               ))}
             </nav>
@@ -402,7 +399,7 @@ export default function App() {
 
               {/* Bishopric subtabs */}
               {topTab === "bishopric" && subTab === "bishopric-agenda" && <BishopricAgendaBuilder api={API} week={week} />}
-              {topTab === "bishopric" && subTab === "sacrament-program" && <SacramentProgram api={API} />}
+              {topTab === "bishopric" && subTab === "sacrament-program" && <SacramentProgram api={API} user={user} />}
               {topTab === "bishopric" && subTab === "prayer-list" && <PrayerList api={API} user={user} onReminderChange={checkPrayerReminder} />}
               {topTab === "bishopric" && subTab === "member-callings" && <MemberCallings api={API} user={user} onAlertsChange={setCallingsOverdue} />}
               {topTab === "bishopric" && subTab === "bishopric-notebook" && (

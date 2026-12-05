@@ -379,11 +379,20 @@ export function registerPrayerRoutes(app) {
   });
 
   // They said yes: put their name in that Sunday's prayer cell in the sheet.
+  // Send memberId for someone on the list, or name for anyone else (a
+  // visitor, a child under the minimum age). An empty name clears the cell.
   r.post("/accept", async (req, res) => {
     const { sunday, slot, memberId, force } = req.body || {};
     if (!["opening", "closing"].includes(slot)) return res.status(400).json({ error: "slot must be opening or closing" });
-    const m = getById(MEMBERS, memberId);
-    if (!m) return res.status(404).json({ error: "Member not found" });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(sunday || "")) return res.status(400).json({ error: "sunday must be YYYY-MM-DD" });
+    const typed = typeof req.body?.name === "string" ? req.body.name.replace(/\s+/g, " ").trim().slice(0, 120) : null;
+    let m = null;
+    if (!memberId && typed === null) return res.status(400).json({ error: "memberId or name required" });
+    if (memberId) {
+      m = getById(MEMBERS, memberId);
+      if (!m) return res.status(404).json({ error: "Member not found" });
+    }
+    const writeName = m ? m.fullName : typed;
     if (!S.sheetsConfigured()) return res.status(400).json({ error: "Google Sheets isn't set up, so add the name to the sheet yourself." });
     let meeting = (getState().meetings || []).find(x => x.date === sunday);
     if (!meeting) { await syncFromSheet(); meeting = (getState().meetings || []).find(x => x.date === sunday); }
@@ -391,11 +400,17 @@ export function registerPrayerRoutes(app) {
     const cell = slot === "opening" ? meeting.openingCell : meeting.closingCell;
     const current = slot === "opening" ? meeting.opening : meeting.closing;
     if (!cell) return res.status(400).json({ error: "Couldn't find that prayer column in the sheet." });
-    if (current && !force) return res.status(409).json({ error: `${slot === "opening" ? "Opening Prayer" : "Benediction"} already says "${current}".`, current });
+    if (current && !force && current !== writeName) return res.status(409).json({ error: `${slot === "opening" ? "Opening Prayer" : "Benediction"} already says "${current}".`, current });
     try {
-      await S.writePrayerCell(cell, m.fullName);
+      await S.writePrayerCell(cell, writeName);
+      // A typed name that isn't anyone on the list (a visitor) shouldn't show
+      // up later under "names I couldn't match".
+      if (!m && writeName && !L.buildMatcher(getAll(MEMBERS))(writeName).member) {
+        const st = getState();
+        setState({ ignoredNames: [...new Set([...(st.ignoredNames || []), L.normalizeName(writeName)])] });
+      }
       await syncFromSheet();
-      res.json({ ok: true, wrote: m.fullName, cell });
+      res.json({ ok: true, wrote: writeName, cell });
     } catch (err) { res.status(502).json({ error: err.message }); }
   });
 

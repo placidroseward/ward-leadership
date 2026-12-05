@@ -27,7 +27,7 @@ const WITH_COLS = [
   { key: "age", label: "Age", type: "num", text: r => r.age ?? "" },
   { key: "birthDate", label: "Birth Date", type: "date", text: r => fmtDate(r.birthDate) },
   { key: "phone", label: "Phone Number", text: r => r.phone || "" },
-  { key: "organization", label: "Organizations", text: r => r.organization || "" },
+  { key: "organization", label: "Organizations", type: "multi", text: r => r.organization || "" },
   { key: "calling", label: "Calling", text: r => r.calling || "" },
   { key: "daysInCalling", label: "# Days in Calling", type: "num", text: r => r.daysInCalling ?? "" },
   { key: "sustained", label: "Sustained", type: "date", text: r => fmtDate(r.sustained) },
@@ -46,6 +46,8 @@ const WITHOUT_COLS = [
 // Number filters understand ">30", "<=14", "10-20"; text filters are "contains".
 function passes(col, row, f) {
   if (f === undefined || f === "") return true;
+  // Multi-select: an array of the values to show ([] shows nobody).
+  if (Array.isArray(f)) return f.includes(col.text(row));
   if (col.type === "bool") return f === "yes" ? !!row[col.key] : !row[col.key];
   if (col.type === "num") {
     const v = row[col.key];
@@ -328,6 +330,11 @@ export default function MemberCallings({ api, user, onAlertsChange }) {
                           <select className="input" value={colFilters[c.key] || ""} onChange={e => setFilter(c.key, e.target.value)}>
                             <option value="">All</option><option value="yes">Yes</option><option value="no">No</option>
                           </select>
+                        ) : c.type === "multi" ? (
+                          <MultiSelectFilter
+                            options={[...new Set((section === "with" ? data.with : data.without).map(r => c.text(r)).filter(Boolean))].sort((a, b) => a.localeCompare(b))}
+                            value={colFilters[c.key]}
+                            onChange={v => setFilter(c.key, v)} />
                         ) : c.key === "gender" ? (
                           <select className="input" value={colFilters[c.key] || ""} onChange={e => setFilter(c.key, e.target.value)}>
                             <option value="">All</option><option value="Male">Male</option><option value="Female">Female</option>
@@ -400,6 +407,14 @@ export default function MemberCallings({ api, user, onAlertsChange }) {
         .mc-table tr.mc-late td { background: rgba(214,69,69,0.06); }
         .mc-table input[type=checkbox] { width: 16px; height: 16px; cursor: pointer; accent-color: var(--gold); }
         .mc-link { color: var(--gold); text-decoration: none; }
+        .mc-multi-btn { display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; text-align: left; white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+        .mc-multi-btn span:first-child { overflow: hidden; text-overflow: ellipsis; }
+        .mc-multi-panel { position: fixed; z-index: 950; width: 260px; background: var(--surface); border: 1px solid var(--border2); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0,0,0,0.35); text-transform: none; letter-spacing: 0; font-weight: 400; }
+        .mc-multi-actions { display: flex; justify-content: space-between; padding: 6px; border-bottom: 1px solid var(--border); }
+        .mc-multi-actions .btn { padding: 4px 8px; font-size: 10px; }
+        .mc-multi-list { max-height: 280px; overflow-y: auto; padding: 4px 0; }
+        .mc-multi-opt { display: flex; align-items: center; gap: 8px; padding: 5px 10px; font-size: 12px; color: var(--text); cursor: pointer; }
+        .mc-multi-opt:hover { background: var(--surface2); }
         .mc-pref { min-width: 220px; padding: 4px 8px !important; font-size: 11px !important; }
         .mc-log { padding: 8px 0; border-bottom: 1px solid var(--border); }
         .mc-modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 900; display: flex; align-items: center; justify-content: center; padding: 16px; }
@@ -407,6 +422,76 @@ export default function MemberCallings({ api, user, onAlertsChange }) {
         .mc-modal .panel-body { overflow-y: auto; }
       `}</style>
     </div>
+  );
+}
+
+// Dropdown of checkboxes. `value` undefined means everything is selected.
+function MultiSelectFilter({ options, value, onChange }) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState(null);
+  const btnRef = useRef(null);
+  const panelRef = useRef(null);
+  const selected = value === undefined ? options : value;
+  const label = value === undefined || selected.length === options.length ? "All"
+    : selected.length === 0 ? "None"
+    : selected.length === 1 ? selected[0]
+    : `${selected.length} selected`;
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (e) => {
+      if (panelRef.current?.contains(e.target) || btnRef.current?.contains(e.target)) return;
+      setOpen(false);
+    };
+    const onKey = (e) => { if (e.key === "Escape") setOpen(false); };
+    const onScroll = (e) => { if (!panelRef.current?.contains(e.target)) setOpen(false); };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onScroll);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onScroll);
+    };
+  }, [open]);
+
+  const toggleOpen = () => {
+    if (!open && btnRef.current) {
+      const r = btnRef.current.getBoundingClientRect();
+      setPos({ top: r.bottom + 4, left: Math.min(r.left, window.innerWidth - 270) });
+    }
+    setOpen(o => !o);
+  };
+  const toggle = (opt) => {
+    const next = selected.includes(opt) ? selected.filter(o => o !== opt) : [...selected, opt];
+    onChange(next.length === options.length ? undefined : next);
+  };
+
+  return (
+    <>
+      <button ref={btnRef} type="button" className="input mc-multi-btn" onClick={toggleOpen} title={value === undefined ? "All organizations" : selected.join(", ") || "None"}>
+        <span>{label}</span><span style={{ fontSize: 8 }}>▼</span>
+      </button>
+      {open && pos && (
+        <div ref={panelRef} className="mc-multi-panel" style={{ top: pos.top, left: pos.left }}>
+          <div className="mc-multi-actions">
+            <button type="button" className="btn btn-ghost" onClick={() => onChange(undefined)}>Select all</button>
+            <button type="button" className="btn btn-ghost" onClick={() => onChange([])}>Select none</button>
+          </div>
+          <div className="mc-multi-list">
+            {options.map(opt => (
+              <label key={opt} className="mc-multi-opt">
+                <input type="checkbox" checked={selected.includes(opt)} onChange={() => toggle(opt)} />
+                <span>{opt}</span>
+              </label>
+            ))}
+            {!options.length && <div style={{ color: "var(--text-muted)", padding: 6 }}>No organizations yet</div>}
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
