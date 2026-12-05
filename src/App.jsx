@@ -9,6 +9,7 @@ import MissionPlan from "./components/MissionPlan.jsx";
 import BishopricAgendaBuilder from "./components/BishopricAgendaBuilder.jsx";
 import SacramentProgram from "./components/SacramentProgram.jsx";
 import WardCalendar from "./components/WardCalendar.jsx";
+import PrayerList from "./components/PrayerList.jsx";
 
 const API = import.meta.env.VITE_API_URL || "";
 
@@ -34,6 +35,7 @@ const SUBTABS = {
   bishopric: [
     { id: "bishopric-agenda", label: "Agenda Builder" },
     { id: "sacrament-program", label: "Sacrament Program" },
+    { id: "prayer-list", label: "Prayer List" },
     { id: "bishopric-notebook", label: "Notebook" },
   ],
 };
@@ -43,6 +45,8 @@ export default function App() {
   const [subTab, setSubTab] = useState("pulse");
   const [week, setWeek] = useState(null);
   const [user, setUser] = useState(null);
+  // Directory-upload reminder for the prayer-list owner only (see /api/prayer-reminder).
+  const [prayerReminder, setPrayerReminder] = useState(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [lightMode, setLightMode] = useState(() => localStorage.getItem("lightMode") === "1");
@@ -71,6 +75,13 @@ export default function App() {
   useEffect(() => {
     if (user) fetch(`${API}/api/week`).then(r => r.json()).then(d => setWeek(d.week)).catch(() => {});
   }, [user]);
+
+  const checkPrayerReminder = () => {
+    if (!user) { setPrayerReminder(null); return; }
+    fetch(`${API}/api/prayer-reminder`, { headers: { "x-user-id": user.id } })
+      .then(r => r.json()).then(d => setPrayerReminder(d && d.show ? d : null)).catch(() => {});
+  };
+  useEffect(() => { checkPrayerReminder(); }, [user]);
 
   // Sync associated notebook URLs from the server so they're consistent
   // across devices/browsers, not just the one that saved them. If the
@@ -287,6 +298,24 @@ export default function App() {
               </div>
             )}
 
+            {prayerReminder && !(topTab === "bishopric" && subTab === "prayer-list") && (
+              <div style={{
+                display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap",
+                padding: "8px 32px", background: "var(--gold-glow)", borderBottom: "1px solid var(--gold-dim)",
+                fontSize: 12, color: "var(--text)", flexShrink: 0,
+              }}>
+                <span>
+                  ✦ {prayerReminder.lastUploadAt
+                    ? `It's been ${prayerReminder.daysSince} days since the member directory was updated for the Prayer List.`
+                    : "The Prayer List needs a member directory upload."}
+                </span>
+                <button className="btn btn-gold" style={{ padding: "4px 12px", fontSize: 10 }}
+                  onClick={() => { setTopTab("bishopric"); setSubTab("prayer-list"); }}>
+                  Upload directory
+                </button>
+              </div>
+            )}
+
             <main className="main">
               {/* Ward Council subtabs */}
               {topTab === "wardcouncil" && subTab === "pulse" && <PulseManager api={API} week={week} />}
@@ -358,6 +387,7 @@ export default function App() {
               {/* Bishopric subtabs */}
               {topTab === "bishopric" && subTab === "bishopric-agenda" && <BishopricAgendaBuilder api={API} week={week} />}
               {topTab === "bishopric" && subTab === "sacrament-program" && <SacramentProgram api={API} />}
+              {topTab === "bishopric" && subTab === "prayer-list" && <PrayerList api={API} user={user} onReminderChange={checkPrayerReminder} />}
               {topTab === "bishopric" && subTab === "bishopric-notebook" && (
                 <div style={{ padding: 32, maxWidth: 640 }}>
                   <div style={{ fontSize: 10, letterSpacing: "0.15em", textTransform: "uppercase", color: "var(--text-muted)", fontFamily: "var(--font-mono)", marginBottom: 16 }}>
