@@ -18,6 +18,12 @@ export function parseReportDate(s) {
   if (m) return isoFromParts(+m[1], +m[2], +m[3]);
   m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
   if (m) return isoFromParts(m[3].length === 2 ? 2000 + +m[3] : +m[3], +m[1], +m[2]);
+  // "December 5, 2026" (the report footer)
+  m = t.match(/^([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})$/);
+  if (m) {
+    const mi = ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"].indexOf(m[1].toLowerCase());
+    if (mi >= 0) return isoFromParts(+m[3], mi + 1, +m[2]);
+  }
   return null;
 }
 
@@ -92,8 +98,8 @@ export async function parseCallingsPdf(buffer, kind) {
     const footer = items.find(i => /For Church Use Only|Intellectual Reserve/i.test(i.str));
     const footerY = footer ? footer.y + 4 : -Infinity;
     if (footer && !reportDate) {
-      const d = items.find(i => Math.abs(i.y - footer.y) < 3 && /^\d{1,2}\s+[A-Za-z]{3}\s+\d{4}$/.test(i.str));
-      if (d) reportDate = parseDirectoryDate(d.str) || "";
+      const d = items.find(i => Math.abs(i.y - footer.y) < 3 && parseReportDate(i.str));
+      if (d) reportDate = parseReportDate(d.str);
     }
 
     const body = items.filter(i => i.y < headerLow - 2 && i.y > footerY && !headerBand.includes(i));
@@ -155,7 +161,9 @@ export function personKey(r) {
   return `${normalizeName(r.lastName)}|${normalizeName(r.givenNames)}|${r.birthDate || ""}`;
 }
 export function callingKey(r) {
-  return `${personKey(r)}|${normalizeName(r.organization)}|${normalizeName(r.calling)}`;
+  // The sustained date is part of the key: the church can list the same
+  // calling twice for one person (e.g. two classes), sustained on different days.
+  return `${personKey(r)}|${normalizeName(r.organization)}|${normalizeName(r.calling)}|${r.sustained || ""}`;
 }
 
 const CONTACT_FIELDS = ["displayName", "lastName", "givenNames", "firstName", "middleNames", "nicknames", "fullName", "annotations", "gender", "directoryAge", "birthDate", "phone", "email"];
@@ -226,6 +234,16 @@ export function mergeWithoutCallings(existing, incoming, { newId, now }) {
   }
   const removed = existing.filter(e => !seen.has(e.key));
   return { list: out, summary: { total: out.length, added, kept, removed: removed.length } };
+}
+
+// The callings reports have no phone column, so phone numbers come from the
+// member directory uploaded for the Prayer List (same person = same birth
+// date, first name and last name).
+export function contactLookup(directory) {
+  const key = (r) => `${r.birthDate || ""}|${normalizeName(r.firstName)}|${normalizeName(r.lastName)}`;
+  const map = new Map();
+  for (const m of directory || []) if (m.birthDate) map.set(key(m), m);
+  return (r) => map.get(key(r)) || null;
 }
 
 // ─── Computed columns ─────────────────────────────────────────────────────────

@@ -42,12 +42,18 @@ export function overdueCount(today = todayISO()) {
 function snapshot() {
   const today = todayISO();
   const st = getState();
-  const withList = getAll(WITH).map(c => C.presentWith(c, today));
+  const lookup = C.contactLookup(getAll("prayerMembers"));
+  const fill = (r) => {
+    if (r.phone && r.email) return r;
+    const d = lookup(r);
+    return d ? { ...r, phone: r.phone || d.phone || "", email: r.email || d.email || "" } : r;
+  };
+  const withList = getAll(WITH).map(c => C.presentWith(fill(c), today));
   return {
     today,
     graceDays: C.SET_APART_GRACE_DAYS,
     with: withList,
-    without: getAll(WITHOUT).map(m => C.presentWithout(m, today)),
+    without: getAll(WITHOUT).map(m => C.presentWithout(fill(m), today)),
     meta: { with: st.with || {}, without: st.without || {} },
     overdueCount: withList.filter(c => c.overdue).length,
     log: getAll(LOG).slice(-15).reverse(),
