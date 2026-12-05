@@ -291,9 +291,6 @@ export default function App() {
                   onClick={() => handleTopTab(n.id)}>
                   <span className="nav-icon">{n.icon}</span>
                   {n.label}
-                  {n.id === "bishopric" && callingsOverdue > 0 && (
-                    <span className="alert-dot" title={`${callingsOverdue} not set apart after 2 weeks`}>{callingsOverdue}</span>
-                  )}
                 </button>
               ))}
             </nav>
