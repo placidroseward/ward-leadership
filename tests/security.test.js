@@ -371,7 +371,11 @@ test("existing features still answer for the right people", async () => {
   assert.ok(db().auditLog.some(e => e.action === "sensitive_read" && e.details.path === "/api/prayer-list"));
 });
 
-test("OneNote webhook is off without a configured secret", async () => {
-  const r = await client()("POST", "/api/bishopric/onenote/webhook", { webhookSecret: "placid-rose-onenote-2026", title: "x" }, { csrf: false });
-  assert.equal(r.status, 401);
+test("Old OneNote webhooks are gone and no longer public", async () => {
+  for (const area of ["bishopric", "wardcouncil"]) {
+    const noCsrf = await client()("POST", `/api/${area}/onenote/webhook`, { webhookSecret: "placid-rose-onenote-2026", title: "x" }, { csrf: false });
+    assert.equal(noCsrf.status, 403);
+    const anon = await client()("POST", `/api/${area}/onenote/webhook`, { webhookSecret: "placid-rose-onenote-2026", title: "x" });
+    assert.equal(anon.status, 401);
+  }
 });

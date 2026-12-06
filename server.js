@@ -472,7 +472,7 @@ function saveSacramentEditsRecord(sundayKey, fields) {
 // from time to time — e.g. 9:00am this year, 11:00am next year — so it's
 // kept as an admin-editable per-year setting (Settings → Sacrament Meeting
 // Start Time) rather than hardcoded. Stored in the same "appConfig"
-// key/value store as the OneNote notebook associations, under the key
+// key/value store as the notebook link associations, under the key
 // "sacramentMeetingSchedule", as a JSON object of { "2026": "09:00", ... }.
 // Falls back to the most recently configured year at or before the target
 // year (so a ward doesn't have to re-enter an unchanged time every January),
@@ -826,19 +826,6 @@ app.post("/api/agendas/generate", async (req, res) => {
       }
     }
   }
-  // Fall back to latest OneNote page from Make webhook if no manual minutes set
-  if (!minutesText) {
-    const oneNotePages = getAll("wardCouncilOneNotePages")
-      .sort((a, b) => new Date(b.receivedAt) - new Date(a.receivedAt));
-    if (oneNotePages.length > 0) {
-      const latestPage = oneNotePages[0];
-      minutesText = `[From OneNote — "${latestPage.title}" (${latestPage.pageCreatedAt?.slice(0,10)})]
-
-${latestPage.content}`.slice(0, 3000);
-      console.log(`[ONENOTE-WC] Using page "${latestPage.title}" for agenda generation`);
-    }
-  }
-
   try {
     const agenda = await generateAgenda({ pulseResponses, goals, weekKey: week, members, minutesText });
     const saved = insert("agendas", {
@@ -1054,8 +1041,7 @@ app.post("/api/bishopric/agendas/generate", async (req, res) => {
   const goals = getAll("bishopricGoals");
   const inboxItems = getAll("bishopricInbox").filter(i => !i.routed && (i.targetWeek === week || !i.targetWeek));
 
-  // Fetch notes — prefer manual bishopricNotes (most recent, any week), fall back to
-  // the most recent OneNote page received via the Make webhook.
+  // Fetch notes — the most recent manual bishopricNotes entry (any week).
   let notesText = "";
   const allNotes = getAll("bishopricNotes").sort((a, b) =>
     new Date(b.updatedAt || b.addedAt || 0) - new Date(a.updatedAt || a.addedAt || 0));
@@ -1069,19 +1055,6 @@ app.post("/api/bishopric/agendas/generate", async (req, res) => {
       } catch { notesText = `[Notes URL provided but could not be fetched]`; }
     }
   }
-  // Fall back to latest OneNote page from Make webhook if no manual notes set
-  if (!notesText) {
-    const oneNotePages = getAll("bishopricOneNotePages")
-      .sort((a, b) => new Date(b.receivedAt) - new Date(a.receivedAt));
-    if (oneNotePages.length > 0) {
-      const latestPage = oneNotePages[0];
-      notesText = `[From OneNote — "${latestPage.title}" (${latestPage.pageCreatedAt?.slice(0,10)})]
-
-${latestPage.content}`.slice(0, 3000);
-      console.log(`[ONENOTE] Using page "${latestPage.title}" for agenda generation`);
-    }
-  }
-
   try {
     const agenda = await generateBishopricAgenda({ pulseResponses, goals, weekKey: week, members: bishopricMembers, notesText, inboxItems });
 
@@ -1203,54 +1176,9 @@ app.post("/api/bishopric/notes", (req, res) => {
   res.json(insert("bishopricNotes", { id: randomUUID(), week, url: url || null, text: text || null, addedAt: new Date().toISOString() }));
 });
 
-// ─── WARD COUNCIL ONENOTE WEBHOOK (receives pages from Make) ─────────────────
-// No built-in fallback secret: if the variable isn't set, the webhook is off.
-const WC_ONENOTE_WEBHOOK_SECRET = process.env.WC_ONENOTE_WEBHOOK_SECRET || "";
-if (!WC_ONENOTE_WEBHOOK_SECRET) console.warn("[ONENOTE-WC] WC_ONENOTE_WEBHOOK_SECRET is not set; the Ward Council OneNote webhook is disabled.");
-const secretMatches = (given, expected) => {
-  if (!expected || typeof given !== "string") return false;
-  const a = Buffer.from(given), b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
-};
-
-app.post("/api/wardcouncil/onenote/webhook", (req, res) => {
-  const { webhookSecret, title, content, createdAt } = req.body;
-
-  if (!secretMatches(webhookSecret, WC_ONENOTE_WEBHOOK_SECRET)) {
-    console.warn("[ONENOTE-WC] Rejected webhook — bad secret");
-    return res.status(401).json({ error: "Unauthorized" });
-  }
-
-  if (!content && !title) {
-    return res.status(400).json({ error: "title or content required" });
-  }
-
-  // Strip HTML tags OneNote sends, collapse whitespace
-  const plainText = htmlToPlainText(content);
-
-  const page = insert("wardCouncilOneNotePages", {
-    id: randomUUID(),
-    title: title || "Untitled",
-    content: plainText,
-    receivedAt: new Date().toISOString(),
-    pageCreatedAt: createdAt || new Date().toISOString(),
-  });
-
-  console.log(`[ONENOTE-WC] Stored page: "${page.title}" (${plainText.length} chars)`);
-  res.json({ ok: true, id: page.id });
-});
-
-// Returns the most recently received Ward Council OneNote page
-app.get("/api/wardcouncil/onenote/latest", (req, res) => {
-  const pages = getAll("wardCouncilOneNotePages")
-    .sort((a, b) => new Date(b.receivedAt) - new Date(a.receivedAt));
-  if (pages.length === 0) return res.json(null);
-  res.json(pages[0]);
-});
-
 // ─── HTML → PLAIN TEXT HELPER ─────────────────────────────────────────────────
-// Converts OneNote HTML to readable plain text, preserving paragraph/list
-// structure as newlines and decoding common HTML entities.
+// Converts fetched HTML (e.g. a notes link) to readable plain text, preserving
+// paragraph/list structure as newlines and decoding common HTML entities.
 // Ward Business ("otherBusiness") used to be stored as a single string; it's
 // now a list so multiple items can be tracked. Coerces either shape to an array.
 function toBusinessArray(v) {
@@ -1285,66 +1213,6 @@ function htmlToPlainText(html) {
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
-
-// ─── BISHOPRIC ONENOTE WEBHOOK (receives pages from Make) ────────────────────
-const ONENOTE_WEBHOOK_SECRET = process.env.ONENOTE_WEBHOOK_SECRET || "";
-if (!ONENOTE_WEBHOOK_SECRET) console.warn("[ONENOTE] ONENOTE_WEBHOOK_SECRET is not set; the Bishopric OneNote webhook is disabled.");
-
-// Debug endpoint — shows last 5 webhook attempts regardless of success/failure
-app.get("/api/bishopric/onenote/debug", (req, res) => {
-  const pages = getAll("bishopricOneNotePages")
-    .sort((a, b) => new Date(b.receivedAt) - new Date(a.receivedAt));
-  const lastAttempt = getAll("bishopricWebhookLog")
-    .sort((a, b) => new Date(b.receivedAt) - new Date(a.receivedAt))
-    .slice(0, 5);
-  res.json({ storedPages: pages.length, lastAttempts: lastAttempt });
-});
-
-app.post("/api/bishopric/onenote/webhook", (req, res) => {
-  // Log every attempt before any validation
-  insert("bishopricWebhookLog", {
-    id: randomUUID(),
-    receivedAt: new Date().toISOString(),
-    bodyKeys: Object.keys(req.body || {}),
-    secretMatch: secretMatches(req.body?.webhookSecret, ONENOTE_WEBHOOK_SECRET),
-    hasContent: !!req.body?.content,
-    hasTitle: !!req.body?.title,
-    contentLength: (req.body?.content || "").length,
-    titleValue: req.body?.title || null,
-  });
-
-  const { webhookSecret, title, content, createdAt } = req.body;
-
-  if (!secretMatches(webhookSecret, ONENOTE_WEBHOOK_SECRET)) {
-    console.warn("[ONENOTE] Rejected webhook — bad secret");
-    return res.status(401).json({ error: "Unauthorized" });
-  }
-
-  if (!content && !title) {
-    return res.status(400).json({ error: "title or content required" });
-  }
-
-  const plainText = htmlToPlainText(content);
-
-  const page = insert("bishopricOneNotePages", {
-    id: randomUUID(),
-    title: title || "Untitled",
-    content: plainText,
-    receivedAt: new Date().toISOString(),
-    pageCreatedAt: createdAt || new Date().toISOString(),
-  });
-
-  console.log(`[ONENOTE] Stored page: "${page.title}" (${plainText.length} chars)`);
-  res.json({ ok: true, id: page.id });
-});
-
-// Returns the most recently received OneNote page
-app.get("/api/bishopric/onenote/latest", (req, res) => {
-  const pages = getAll("bishopricOneNotePages")
-    .sort((a, b) => new Date(b.receivedAt) - new Date(a.receivedAt));
-  if (pages.length === 0) return res.json(null);
-  res.json(pages[0]);
-});
 
 // Bishopric pulse
 app.get("/api/bishopric/pulse", (req, res) => {
@@ -1711,7 +1579,7 @@ registerCallingsRoutes(app);
 app.get("/api/week", (req, res) => res.json({ week: getWeekKey() }));
 app.get("/api/sent-pulses", (req, res) => res.json(getAll("sentPulses")));
 
-// ─── SIMPLE KEY/VALUE CONFIG (e.g. associated OneNote notebook URLs) ─────────
+// ─── SIMPLE KEY/VALUE CONFIG (e.g. associated notebook URLs) ─────────
 // These used to live only in localStorage, which meant an association made
 // on one device/browser (e.g. desktop) simply didn't exist on another (e.g.
 // mobile) — there was nothing shared to read. Storing them server-side makes
