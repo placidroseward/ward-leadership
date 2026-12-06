@@ -1205,20 +1205,71 @@ app.post("/api/bishopric/notes", (req, res) => {
 
 // ─── WARD COUNCIL ONENOTE WEBHOOK (receives pages from Make) ─────────────────
 // No built-in fallback secret: if the variable isn't set, the webhook is off.
-const WC_ONENOTE_WEBHOOK_SECRET = process.env.WC_ONENOTE_WEBHOOK_SECRET || "";
+// Values pasted into Railway sometimes keep surrounding quotes or a trailing
+// space/newline; those would never match what Make sends, so strip them.
+const cleanSecret = (v) => {
+  let s = typeof v === "string" ? v.trim() : "";
+  if (s.length >= 2 && /^(["'`]).*\1$/s.test(s)) s = s.slice(1, -1).trim();
+  return s;
+};
+const WC_ONENOTE_WEBHOOK_SECRET = cleanSecret(process.env.WC_ONENOTE_WEBHOOK_SECRET);
 if (!WC_ONENOTE_WEBHOOK_SECRET) console.warn("[ONENOTE-WC] WC_ONENOTE_WEBHOOK_SECRET is not set; the Ward Council OneNote webhook is disabled.");
+else console.log(`[ONENOTE-WC] Webhook secret configured (${WC_ONENOTE_WEBHOOK_SECRET.length} chars).`);
 const secretMatches = (given, expected) => {
   if (!expected || typeof given !== "string") return false;
-  const a = Buffer.from(given), b = Buffer.from(expected);
+  const a = Buffer.from(cleanSecret(given)), b = Buffer.from(expected);
   return a.length === b.length && timingSafeEqual(a, b);
 };
+// Why a webhook call was refused, in words that point at the Make setting to
+// fix. Never includes the secret itself.
+const webhookRejectReason = (req, expected) => {
+  if (!expected) return "The webhook secret is not set on the server (Railway variable missing or empty).";
+  const body = req.body;
+  if (!body || typeof body !== "object" || !Object.keys(body).length) {
+    return `No JSON body was received (Content-Type was "${req.get("content-type") || "none"}"). In Make, set Body type to Raw and Content type to JSON (application/json).`;
+  }
+  if (!("webhookSecret" in body)) return `The body has no "webhookSecret" field (fields received: ${Object.keys(body).join(", ")}). Check the spelling and capital S.`;
+  if (typeof body.webhookSecret !== "string") return "\"webhookSecret\" must be text in quotes.";
+  const given = cleanSecret(body.webhookSecret);
+  if (given.length !== expected.length) return `"webhookSecret" does not match: it is ${given.length} characters but the server expects ${expected.length}.`;
+  return "\"webhookSecret\" is the right length but does not match the server's value.";
+};
+// Keep a short record of recent webhook calls (no secrets, no page content).
+const logWebhookAttempt = (collection, req, ok, reason) => {
+  insert(collection, {
+    id: randomUUID(),
+    receivedAt: new Date().toISOString(),
+    contentType: req.get("content-type") || null,
+    bodyKeys: Object.keys(req.body || {}),
+    secretMatch: ok,
+    reason: ok ? null : reason,
+    hasContent: !!req.body?.content,
+    hasTitle: !!req.body?.title,
+    contentLength: (req.body?.content || "").length,
+    titleValue: req.body?.title || null,
+  });
+  const all = getAll(collection).sort((a, b) => new Date(b.receivedAt) - new Date(a.receivedAt));
+  for (const old of all.slice(20)) remove(collection, old.id);
+};
+
+// Debug endpoint (Ward Council sign-in required): last 5 webhook attempts.
+app.get("/api/wardcouncil/onenote/debug", (req, res) => {
+  const pages = getAll("wardCouncilOneNotePages");
+  const lastAttempts = getAll("wardCouncilWebhookLog")
+    .sort((a, b) => new Date(b.receivedAt) - new Date(a.receivedAt))
+    .slice(0, 5);
+  res.json({ secretConfigured: !!WC_ONENOTE_WEBHOOK_SECRET, storedPages: pages.length, lastAttempts });
+});
 
 app.post("/api/wardcouncil/onenote/webhook", (req, res) => {
-  const { webhookSecret, title, content, createdAt } = req.body;
+  const { webhookSecret, title, content, createdAt } = req.body || {};
+  const ok = secretMatches(webhookSecret, WC_ONENOTE_WEBHOOK_SECRET);
+  const reason = ok ? null : webhookRejectReason(req, WC_ONENOTE_WEBHOOK_SECRET);
+  logWebhookAttempt("wardCouncilWebhookLog", req, ok, reason);
 
-  if (!secretMatches(webhookSecret, WC_ONENOTE_WEBHOOK_SECRET)) {
-    console.warn("[ONENOTE-WC] Rejected webhook — bad secret");
-    return res.status(401).json({ error: "Unauthorized" });
+  if (!ok) {
+    console.warn(`[ONENOTE-WC] Rejected webhook: ${reason}`);
+    return res.status(401).json({ error: "Unauthorized", reason });
   }
 
   if (!content && !title) {
@@ -1287,37 +1338,28 @@ function htmlToPlainText(html) {
 }
 
 // ─── BISHOPRIC ONENOTE WEBHOOK (receives pages from Make) ────────────────────
-const ONENOTE_WEBHOOK_SECRET = process.env.ONENOTE_WEBHOOK_SECRET || "";
+const ONENOTE_WEBHOOK_SECRET = cleanSecret(process.env.ONENOTE_WEBHOOK_SECRET);
 if (!ONENOTE_WEBHOOK_SECRET) console.warn("[ONENOTE] ONENOTE_WEBHOOK_SECRET is not set; the Bishopric OneNote webhook is disabled.");
+else console.log(`[ONENOTE] Webhook secret configured (${ONENOTE_WEBHOOK_SECRET.length} chars).`);
 
 // Debug endpoint — shows last 5 webhook attempts regardless of success/failure
 app.get("/api/bishopric/onenote/debug", (req, res) => {
-  const pages = getAll("bishopricOneNotePages")
-    .sort((a, b) => new Date(b.receivedAt) - new Date(a.receivedAt));
-  const lastAttempt = getAll("bishopricWebhookLog")
+  const pages = getAll("bishopricOneNotePages");
+  const lastAttempts = getAll("bishopricWebhookLog")
     .sort((a, b) => new Date(b.receivedAt) - new Date(a.receivedAt))
     .slice(0, 5);
-  res.json({ storedPages: pages.length, lastAttempts: lastAttempt });
+  res.json({ secretConfigured: !!ONENOTE_WEBHOOK_SECRET, storedPages: pages.length, lastAttempts });
 });
 
 app.post("/api/bishopric/onenote/webhook", (req, res) => {
-  // Log every attempt before any validation
-  insert("bishopricWebhookLog", {
-    id: randomUUID(),
-    receivedAt: new Date().toISOString(),
-    bodyKeys: Object.keys(req.body || {}),
-    secretMatch: secretMatches(req.body?.webhookSecret, ONENOTE_WEBHOOK_SECRET),
-    hasContent: !!req.body?.content,
-    hasTitle: !!req.body?.title,
-    contentLength: (req.body?.content || "").length,
-    titleValue: req.body?.title || null,
-  });
+  const { webhookSecret, title, content, createdAt } = req.body || {};
+  const ok = secretMatches(webhookSecret, ONENOTE_WEBHOOK_SECRET);
+  const reason = ok ? null : webhookRejectReason(req, ONENOTE_WEBHOOK_SECRET);
+  logWebhookAttempt("bishopricWebhookLog", req, ok, reason);
 
-  const { webhookSecret, title, content, createdAt } = req.body;
-
-  if (!secretMatches(webhookSecret, ONENOTE_WEBHOOK_SECRET)) {
-    console.warn("[ONENOTE] Rejected webhook — bad secret");
-    return res.status(401).json({ error: "Unauthorized" });
+  if (!ok) {
+    console.warn(`[ONENOTE] Rejected webhook: ${reason}`);
+    return res.status(401).json({ error: "Unauthorized", reason });
   }
 
   if (!content && !title) {
