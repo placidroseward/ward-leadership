@@ -1,8 +1,5 @@
 import { useState, useEffect } from "react";
 
-const SHEETS_CSV_URL =
-  "https://docs.google.com/spreadsheets/d/e/2PACX-1vQdl23Rb1bXooszhKH3On8dHLgfG4Oqpz5V0my6ip4NupYOZr_SuEo8kGXBY-waCDPhMiZE__jw-ZfU/pub?gid=201628214&single=true&output=csv";
-
 const SHEETS_EDIT_URL =
   "https://docs.google.com/spreadsheets/d/1MhtUPBuSjRuQ6Y3qcEYqVsnGq5rSfR-coFsy5dGHzqs/edit";
 
@@ -550,8 +547,8 @@ export default function SacramentProgram({ api, user }) {
   const fetchData = async () => {
     setLoading(true); setError(null);
     try {
-      const res = await fetch(SHEETS_CSV_URL + "&cachebust=" + Date.now());
-      if (!res.ok) throw new Error("Failed to fetch spreadsheet");
+      const res = await fetch(`${api}/api/sacrament/sheet`);
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Failed to fetch spreadsheet");
       const text = await res.text();
       const parsed = parseCSV(text);
       setRows(parsed);

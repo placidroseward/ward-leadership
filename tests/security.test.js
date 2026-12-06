@@ -78,7 +78,7 @@ async function login(email, password = PW, extra = {}) {
 
 test("unauthenticated requests are refused", async () => {
   const c = client();
-  for (const p of ["/api/users", "/api/goals", "/api/prayer-list", "/api/member-callings", "/api/calendar/events", "/api/bishopric/notes", "/api/config/x", "/api/week", "/api/admin/audit"]) {
+  for (const p of ["/api/users", "/api/goals", "/api/prayer-list", "/api/member-callings", "/api/calendar/events", "/api/bishopric/notes", "/api/sacrament/sheet", "/api/config/x", "/api/week", "/api/admin/audit"]) {
     const r = await c("GET", p);
     assert.equal(r.status, 401, p);
   }
@@ -141,6 +141,7 @@ test("role checks per area", async () => {
   assert.equal((await rs("GET", "/api/prayer-list")).status, 403);
   assert.equal((await rs("GET", "/api/member-callings")).status, 403);
   assert.equal((await rs("GET", "/api/bishopric/notes")).status, 403);
+  assert.equal((await rs("GET", "/api/sacrament/sheet")).status, 403);
   assert.equal((await rs("GET", "/api/goals")).status, 200);
   const member = await login("member@example.test");
   assert.equal((await member("GET", "/api/goals")).status, 403);
