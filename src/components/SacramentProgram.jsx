@@ -1,5 +1,23 @@
 import { useState, useEffect } from "react";
 
+// Matches the app's mobile breakpoint (App.jsx @media max-width: 768px).
+const MOBILE_QUERY = "(max-width: 768px)";
+function isMobileNow() {
+  return typeof window !== "undefined" && !!window.matchMedia && window.matchMedia(MOBILE_QUERY).matches;
+}
+function useIsMobile() {
+  const [mobile, setMobile] = useState(isMobileNow);
+  useEffect(() => {
+    if (!window.matchMedia) return;
+    const mq = window.matchMedia(MOBILE_QUERY);
+    const onChange = () => setMobile(mq.matches);
+    onChange();
+    mq.addEventListener ? mq.addEventListener("change", onChange) : mq.addListener(onChange);
+    return () => { mq.removeEventListener ? mq.removeEventListener("change", onChange) : mq.removeListener(onChange); };
+  }, []);
+  return mobile;
+}
+
 const SHEETS_EDIT_URL =
   "https://docs.google.com/spreadsheets/d/1MhtUPBuSjRuQ6Y3qcEYqVsnGq5rSfR-coFsy5dGHzqs/edit";
 
@@ -727,7 +745,13 @@ export default function SacramentProgram({ api, user }) {
     win.onload = () => { win.focus(); win.print(); };
   };
 
-  const [drawerOpen, setDrawerOpen] = useState(true);
+  // Phones get a slim date banner; the toolbar's details and buttons fold
+  // away behind a caret so the program itself has room.
+  const isMobile = useIsMobile();
+  const [drawerOpen, setDrawerOpen] = useState(() => !isMobileNow());
+  const [headerOpen, setHeaderOpen] = useState(false);
+  const toolbarExpanded = !isMobile || headerOpen;
+  const pickDate = (d) => { setSelectedDate(d); if (isMobile) setDrawerOpen(false); };
 
   const ordinals = ["First", "Second", "Third", "Fourth"];
 
@@ -782,7 +806,7 @@ export default function SacramentProgram({ api, user }) {
             {monthRows.map(r => {
               const isSelected = r["__date"] === selectedDate;
               return (
-                <div key={r["__date"]} onClick={() => setSelectedDate(r["__date"])} style={{
+                <div key={r["__date"]} onClick={() => pickDate(r["__date"])} style={{
                   padding: "6px 10px", borderRadius: "var(--radius)", cursor: "pointer", marginBottom: 2,
                   background: isSelected ? "var(--surface3)" : "transparent",
                   border: `1px solid ${isSelected ? "var(--gold-dim)" : "transparent"}`,
@@ -810,11 +834,12 @@ export default function SacramentProgram({ api, user }) {
           {/* Toolbar */}
           <div style={{
             position: "sticky", top: 0, zIndex: 5,
-            padding: "12px 24px", borderBottom: "1px solid var(--border)",
+            padding: isMobile ? "8px 12px" : "12px 24px", borderBottom: "1px solid var(--border)",
             display: "flex", alignItems: "center", justifyContent: "space-between",
+            flexWrap: isMobile ? "wrap" : "nowrap", rowGap: 8,
             background: "var(--surface)", flexShrink: 0,
           }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flex: isMobile ? "1 1 100%" : undefined, minWidth: 0 }}>
               {!drawerOpen && (
                 <button onClick={() => setDrawerOpen(true)} title="Show date list" aria-label="Show date list" style={{
                   display: "flex", alignItems: "center", justifyContent: "center",
@@ -823,30 +848,57 @@ export default function SacramentProgram({ api, user }) {
                   color: "var(--gold)", fontSize: 16, cursor: "pointer", flexShrink: 0,
                 }}>›</button>
               )}
-              <div>
-                <div style={{ fontFamily: "var(--font-display)", fontSize: 18, color: "var(--text)" }}>{formatDate(selected["__date"])}</div>
-                {fast && <div style={{ fontSize: 11, color: "var(--gold)", marginTop: 2 }}>Fast &amp; Testimony Meeting</div>}
-                {stake && <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>Stake Conference</div>}
-                {serverEdits && <div style={{ fontSize: 10, color: "var(--gold-dim)", marginTop: 2 }}>◈ GroupMe edits applied{serverEdits.lastUpdatedBy ? ` · ${serverEdits.lastUpdatedBy}` : ""}</div>}
+              <div
+                onClick={isMobile ? () => setHeaderOpen(o => !o) : undefined}
+                style={{ flex: isMobile ? 1 : undefined, minWidth: 0, cursor: isMobile ? "pointer" : undefined }}
+              >
+                <div style={{
+                  fontFamily: "var(--font-display)", fontSize: isMobile ? 16 : 18, color: "var(--text)",
+                  whiteSpace: isMobile ? "nowrap" : undefined, overflow: "hidden", textOverflow: "ellipsis",
+                }}>{formatDate(selected["__date"])}</div>
+                {toolbarExpanded && fast && <div style={{ fontSize: 11, color: "var(--gold)", marginTop: 2 }}>Fast &amp; Testimony Meeting</div>}
+                {toolbarExpanded && stake && <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>Stake Conference</div>}
+                {toolbarExpanded && serverEdits && <div style={{ fontSize: 10, color: "var(--gold-dim)", marginTop: 2 }}>◈ GroupMe edits applied{serverEdits.lastUpdatedBy ? ` · ${serverEdits.lastUpdatedBy}` : ""}</div>}
               </div>
-            </div>
-            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              {saveStatus && (
-                <span style={{ fontSize: 11, color: saveStatus === "saved" ? "var(--success)" : saveStatus === "error" ? "var(--danger)" : "var(--text-muted)" }}>
-                  {saveStatus === "saving" ? "Saving..." : saveStatus === "saved" ? "✓ Saved" : `✕ ${saveError || "Save failed"}`}
+              {isMobile && !headerOpen && saveStatus && (
+                <span style={{ fontSize: 11, flexShrink: 0, color: saveStatus === "saved" ? "var(--success)" : saveStatus === "error" ? "var(--danger)" : "var(--text-muted)" }}>
+                  {saveStatus === "saving" ? "Saving..." : saveStatus === "saved" ? "✓" : "✕"}
                 </span>
               )}
-              <button className="btn btn-outline" onClick={handleSave} disabled={saveStatus === "saving"}>
-                💾 Save
-              </button>
-              {(releasings.filter(r => r?.name?.trim()).length > 0 || sustainings.filter(s => s?.name?.trim()).length > 0) && (
-                <button className="btn btn-outline" onClick={handlePrintForms}>⎙ Print Forms</button>
+              {isMobile && (
+                <button onClick={() => setHeaderOpen(o => !o)}
+                  title={headerOpen ? "Hide program options" : "Show program options"}
+                  aria-label={headerOpen ? "Hide program options" : "Show program options"}
+                  aria-expanded={headerOpen}
+                  style={{
+                    display: "flex", alignItems: "center", justifyContent: "center",
+                    width: 32, height: 32, borderRadius: "var(--radius)",
+                    background: "var(--surface3)", border: "1px solid var(--border)",
+                    color: "var(--gold)", fontSize: 14, cursor: "pointer", flexShrink: 0,
+                  }}>
+                  <span style={{ display: "inline-block", transition: "transform 0.2s ease", transform: headerOpen ? "rotate(180deg)" : "none" }}>▾</span>
+                </button>
               )}
-              <button className="btn btn-gold" onClick={handlePrintProgram}>⎙ Print Program</button>
             </div>
+            {toolbarExpanded && (
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: isMobile ? "wrap" : "nowrap", flex: isMobile ? "1 1 100%" : undefined }}>
+                {saveStatus && (
+                  <span style={{ fontSize: 11, flexBasis: isMobile ? "100%" : undefined, color: saveStatus === "saved" ? "var(--success)" : saveStatus === "error" ? "var(--danger)" : "var(--text-muted)" }}>
+                    {saveStatus === "saving" ? "Saving..." : saveStatus === "saved" ? "✓ Saved" : `✕ ${saveError || "Save failed"}`}
+                  </span>
+                )}
+                <button className="btn btn-outline" onClick={handleSave} disabled={saveStatus === "saving"}>
+                  💾 Save
+                </button>
+                {(releasings.filter(r => r?.name?.trim()).length > 0 || sustainings.filter(s => s?.name?.trim()).length > 0) && (
+                  <button className="btn btn-outline" onClick={handlePrintForms}>⎙ Print Forms</button>
+                )}
+                <button className="btn btn-gold" onClick={handlePrintProgram}>⎙ Print Program</button>
+              </div>
+            )}
           </div>
 
-          <div className="scroll" style={{ flex: 1, padding: 24 }}>
+          <div className="scroll" style={{ flex: 1, padding: isMobile ? 16 : 24 }}>
             {stake ? (
               <div style={{ textAlign: "center", padding: "60px 0", color: "var(--text-muted)" }}>
                 <div style={{ fontFamily: "var(--font-display)", fontSize: 20, marginBottom: 8 }}>Stake Conference</div>
