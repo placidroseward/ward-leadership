@@ -1,18 +1,24 @@
 import "dotenv/config";
 import express from "express";
-import cors from "cors";
 import cron from "node-cron";
-import { randomUUID, createHash } from "crypto";
+// Background jobs are skipped under automated tests.
+const scheduleJob = (...a) => (process.env.NODE_ENV === "test" ? null : cron.schedule(...a));
+import { randomUUID, timingSafeEqual } from "crypto";
 import { mkdirSync, existsSync, readFileSync, writeFileSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 
-import { getAll, insert, update, remove, getById, getWeekKey } from "./src/lib/storage.js";
+import { getAll, insert, update, remove, getById, getWeekKey, DB_PATH } from "./src/lib/storage.js";
 import { sendPulse, sendBishopricPulse, sendToWardCouncil, sendToBishopric, parsePulseResponse, matchMember } from "./groupme.js";
 import { generateAgenda, suggestGoals, suggestMissionActions, generateBishopricAgenda, routeSMS, parseSacramentEdit, summarizeInboxItem } from "./src/lib/claude.js";
 import { ALL_MEMBERS, ORG_CATALOG } from "./src/data/council.js";
 import { registerPrayerRoutes } from "./prayerRoutes.js";
 import { registerCallingsRoutes, handleSetApartMessage } from "./callingsRoutes.js";
+import { securityHeaders, csrfGuard, loadSession, audit, revokeUserSessions, IS_PROD } from "./security/core.js";
+import { apiGate, CSRF_EXEMPT } from "./security/gates.js";
+import { registerAuthRoutes } from "./security/authRoutes.js";
+import { verifyPassword, validateNewPassword, storedHash, passwordFields, clearedPasswordFields } from "./security/passwords.js";
+import { publicUser, isAdmin, canSeeBishopric, canSeeWardCouncil, CALENDARS, calendarKeysFor, canUseCalendar } from "./security/permissions.js";
 
 // Resolve an orgKey to its canonical { orgKey, org, orgColor } tuple.
 // Falls back to empty strings if the key isn't in the catalog.
@@ -33,7 +39,7 @@ if (!existsSync(dataDir)) mkdirSync(dataDir, { recursive: true });
 // council member that has no matching user account. Runs on every startup
 // but is idempotent — once councilMembers is empty, it does nothing.
 try {
-  const dbPath = join(__dirname, "data/db.json");
+  const dbPath = DB_PATH;
   let db = { pulseResponses: [], agendas: [], goals: [], sentPulses: [], councilMembers: [], minutes: [], users: [], missionPlan: [], bishopricAgendas: [], bishopricPulse: [], bishopricNotes: [], bishopricInbox: [], bishopricGoals: [], calendarEvents: [] };
   if (existsSync(dbPath)) {
     db = JSON.parse(readFileSync(dbPath, "utf8"));
@@ -113,9 +119,34 @@ function getMembers() {
 }
 
 const app = express();
-app.use(cors());
+app.disable("x-powered-by");
+// Railway terminates TLS in front of us; trust its proxy so req.ip and
+// req.secure reflect the real client.
+app.set("trust proxy", Number(process.env.TRUST_PROXY_HOPS || 1));
+app.use(securityHeaders);
+// Same-origin only. Extra origins (e.g. a separate front-end host) can be
+// allowed with ALLOWED_ORIGINS=https://a.example,https://b.example
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || "").split(",").map(s => s.trim()).filter(Boolean);
+if (ALLOWED_ORIGINS.length) {
+  app.use((req, res, next) => {
+    const o = req.get("origin");
+    if (o && ALLOWED_ORIGINS.includes(o)) {
+      res.setHeader("Access-Control-Allow-Origin", o);
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Requested-With");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE");
+      res.setHeader("Vary", "Origin");
+      if (req.method === "OPTIONS") return res.sendStatus(204);
+    }
+    next();
+  });
+}
 app.use(express.json({ limit: "2mb" }));
 app.use(express.urlencoded({ extended: false }));
+app.use(csrfGuard(CSRF_EXEMPT));
+app.use(loadSession);
+app.use(apiGate);
+registerAuthRoutes(app);
 
 // ─── Serve built frontend in production ───────────────────────────────────────
 if (process.env.NODE_ENV === "production") {
@@ -198,115 +229,70 @@ app.get("/terms", (req, res) => {
   `);
 });
 
-// ─── AUTH HELPERS ─────────────────────────────────────────────────────────────
-function hashPassword(pw) {
-  return createHash("sha256").update(pw + "wc-salt-2026").digest("hex");
-}
+// ─── ACCOUNTS ─────────────────────────────────────────────────────────────────
+// Sign-in, sessions and verification live in security/authRoutes.js.
 
-function safeUser(u) {
-  const { passwordHash, ...rest } = u;
-  return rest;
-}
-
-// Seed initial admin user (Executive Secretary) if no users exist.
-// The seeded admin is also flagged as a Ward Council member so they land on
-// the pulse/agenda roster by default.
+// First-run bootstrap: if there are no users at all, create one admin from
+// BOOTSTRAP_ADMIN_EMAIL (no personal details are kept in the code). They set
+// their password through the "first time signing in" flow.
 try {
   const existing = getAll("users");
-  if (existing.length === 0) {
+  if (existing.length === 0 && process.env.BOOTSTRAP_ADMIN_EMAIL) {
     const adminOrg = resolveOrg("exec_secretary");
     insert("users", {
-      id: "admin-es",
-      firstName: "Tyler",
-      lastName: "Peterson",
-      email: "tyler@placidrose.org",
+      id: randomUUID(),
+      firstName: process.env.BOOTSTRAP_ADMIN_FIRST_NAME || "Executive",
+      lastName: process.env.BOOTSTRAP_ADMIN_LAST_NAME || "Secretary",
+      email: process.env.BOOTSTRAP_ADMIN_EMAIL.trim().toLowerCase(),
       calling: "Executive Secretary",
-      phone: "+18013802475",
-      role: "admin",
-      isWardCouncil: true,
+      phone: "", role: "admin", isWardCouncil: true,
       orgKey: adminOrg.orgKey, org: adminOrg.org, orgColor: adminOrg.orgColor,
       passwordHash: null,
-      stayLoggedIn: false,
       createdAt: new Date().toISOString(),
     });
-    console.log("[INIT] Created initial admin user — update email in User Management");
+    console.log("[INIT] Created bootstrap admin from BOOTSTRAP_ADMIN_EMAIL");
+  } else if (existing.length === 0) {
+    console.warn("[INIT] No users exist. Set BOOTSTRAP_ADMIN_EMAIL to create the first admin.");
   }
 } catch (err) {
   console.error("[INIT] User seeding error:", err.message);
 }
 
-// Idempotent upgrade: ensure the Executive Secretary account (matched by the
-// seeded phone number) is an admin and a Ward Council member, in case an
-// older deploy created the record before these fields existed. Matches by
-// phone so it works regardless of which email was used to sign up.
-try {
-  const EXEC_PHONE = "+18013802475";
-  const existing = getAll("users").find(u => u.phone === EXEC_PHONE);
-  if (existing) {
-    const needsUpgrade =
-      existing.role !== "admin" ||
-      !existing.isWardCouncil ||
-      existing.orgKey !== "exec_secretary";
-    if (needsUpgrade) {
-      const execOrg = resolveOrg("exec_secretary");
-      update("users", existing.id, {
-        role: "admin",
-        isWardCouncil: true,
-        orgKey: execOrg.orgKey, org: execOrg.org, orgColor: execOrg.orgColor,
-      });
-      console.log(`[INIT] Restored admin + ward-council rights for ${existing.email}`);
-    }
+// Fields a person may change on their own profile, and the extra fields only
+// an admin may change.
+const SELF_FIELDS = ["firstName", "lastName", "phone", "carrier", "lightMode", "gender"];
+const ADMIN_FIELDS = [...SELF_FIELDS, "email", "calling", "role", "orgKey", "isWardCouncil", "canApproveVerification"];
+const GENDERS = new Set(["brother", "sister", ""]);
+
+function cleanUserPatch(body, fields) {
+  const out = {};
+  for (const k of fields) {
+    if (!(k in (body || {}))) continue;
+    const v = body[k];
+    if (["lightMode", "isWardCouncil", "canApproveVerification"].includes(k)) { out[k] = v === true; continue; }
+    if (typeof v !== "string") continue;
+    out[k] = v.trim().slice(0, k === "email" ? 254 : 120);
   }
-} catch (err) {
-  console.error("[INIT] Admin restore error:", err.message);
+  if ("gender" in out) {
+    out.gender = out.gender.toLowerCase();
+    if (!GENDERS.has(out.gender)) delete out.gender;
+  }
+  if ("email" in out) {
+    out.email = out.email.toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(out.email)) delete out.email;
+  }
+  if ("role" in out) out.role = out.role === "admin" ? "admin" : "user";
+  if ("orgKey" in out) {
+    const orgInfo = out.orgKey ? resolveOrg(out.orgKey) : { orgKey: "", org: "", orgColor: "" };
+    out.orgKey = orgInfo.orgKey; out.org = orgInfo.org; out.orgColor = orgInfo.orgColor;
+  }
+  return out;
 }
 
-// ─── AUTH ROUTES ──────────────────────────────────────────────────────────────
-app.post("/api/auth/check", (req, res) => {
-  const { email } = req.body;
-  if (!email) return res.status(400).json({ error: "Email required" });
-  const users = getAll("users");
-  const user = users.find(u => u.email.toLowerCase() === email.toLowerCase());
-  if (!user) return res.status(404).json({ error: "No account found for that email. Contact the Executive Secretary to be added." });
-  res.json({
-    user: safeUser(user),
-    hasPassword: !!user.passwordHash,
-    stayLoggedIn: user.stayLoggedIn,
-  });
-});
-
-app.post("/api/auth/login", (req, res) => {
-  const { email, password, stayLoggedIn } = req.body;
-  const users = getAll("users");
-  const user = users.find(u => u.email.toLowerCase() === email.toLowerCase());
-  if (!user) return res.status(404).json({ error: "Account not found" });
-  if (user.passwordHash !== hashPassword(password)) return res.status(401).json({ error: "Incorrect password" });
-  const updated = update("users", user.id, { stayLoggedIn: !!stayLoggedIn });
-  res.json({ user: safeUser(updated) });
-});
-
-app.post("/api/auth/set-password", (req, res) => {
-  const { email, password, stayLoggedIn } = req.body;
-  if (!password) return res.status(400).json({ error: "Password required" });
-  const users = getAll("users");
-  const user = users.find(u => u.email.toLowerCase() === email.toLowerCase());
-  if (!user) return res.status(404).json({ error: "Account not found" });
-  if (user.passwordHash) return res.status(400).json({ error: "Password already set — use login" });
-  const updated = update("users", user.id, { passwordHash: hashPassword(password), stayLoggedIn: !!stayLoggedIn });
-  res.json({ user: safeUser(updated) });
-});
-
-// ─── USER MANAGEMENT API ──────────────────────────────────────────────────────
-function requireAdmin(req, res, next) {
-  const userId = req.headers["x-user-id"];
-  const users = getAll("users");
-  const user = users.find(u => u.id === userId);
-  if (!user || user.role !== "admin") return res.status(403).json({ error: "Admin access required" });
-  next();
-}
+const requireAdmin = (req, res, next) => isAdmin(req.user) ? next() : res.status(403).json({ error: "Admin access required" });
 
 app.get("/api/users", requireAdmin, (req, res) => {
-  res.json(getAll("users").map(safeUser));
+  res.json(getAll("users").map(publicUser));
 });
 
 // Canonical list of ward-council organizations (for the User Management dropdown).
@@ -315,68 +301,101 @@ app.get("/api/orgs", (req, res) => {
 });
 
 app.post("/api/users", requireAdmin, (req, res) => {
-  const { firstName, lastName, email, calling, phone, role, carrier, orgKey } = req.body;
-  if (!email || !firstName) return res.status(400).json({ error: "First name and email required" });
-  const existing = getAll("users").find(u => u.email.toLowerCase() === email.toLowerCase());
+  const patch = cleanUserPatch(req.body, ADMIN_FIELDS);
+  if (!patch.email || !patch.firstName) return res.status(400).json({ error: "First name and a valid email are required" });
+  const existing = getAll("users").find(u => (u.email || "").toLowerCase() === patch.email);
   if (existing) return res.status(409).json({ error: "A user with that email already exists" });
-  const orgInfo = orgKey ? resolveOrg(orgKey) : { orgKey: "", org: "", orgColor: "" };
   const user = insert("users", {
     id: randomUUID(),
-    firstName, lastName: lastName || "", email: email.toLowerCase(),
-    calling: calling || "", phone: phone || "", carrier: carrier || "",
-    role: role === "admin" ? "admin" : "user",
-    orgKey: orgInfo.orgKey, org: orgInfo.org, orgColor: orgInfo.orgColor,
-    passwordHash: null, stayLoggedIn: false,
+    firstName: "", lastName: "", calling: "", phone: "", carrier: "", gender: "",
+    role: "user", orgKey: "", org: "", orgColor: "",
+    ...patch,
+    passwordHash: null,
     createdAt: new Date().toISOString(),
   });
-  res.json(safeUser(user));
+  res.json(publicUser(user));
 });
-
-// NOTE: The legacy councilMembers↔users sync helpers were removed when the
-// two collections were consolidated. The user record is now the single source
-// of truth for ward-council membership (see getMembers above).
 
 app.put("/api/users/:id", (req, res) => {
   const existing = getById("users", req.params.id);
   if (!existing) return res.status(404).json({ error: "Not found" });
-  const { passwordHash, ...allowed } = req.body;
-  // When ward-council membership or org changes, derive org/orgColor from the
-  // canonical catalog so UI-supplied values stay consistent.
-  if ("orgKey" in allowed) {
-    const keyToResolve = allowed.orgKey || "";
-    const orgInfo = keyToResolve ? resolveOrg(keyToResolve) : { orgKey: "", org: "", orgColor: "" };
-    allowed.orgKey   = orgInfo.orgKey;
-    allowed.org      = orgInfo.org;
-    allowed.orgColor = orgInfo.orgColor;
+  const self = existing.id === req.user.id;
+  if (!self && !isAdmin(req.user)) return res.status(403).json({ error: "You can only edit your own profile" });
+  const patch = cleanUserPatch(req.body, isAdmin(req.user) ? ADMIN_FIELDS : SELF_FIELDS);
+  if (patch.email && patch.email !== existing.email &&
+      getAll("users").some(u => u.id !== existing.id && (u.email || "").toLowerCase() === patch.email)) {
+    return res.status(409).json({ error: "Another user already has that email" });
   }
-  // Normalize role to admin or user only
-  if ("role" in allowed) allowed.role = allowed.role === "admin" ? "admin" : "user";
-  const updated = update("users", req.params.id, allowed);
-  res.json(safeUser(updated));
+  // Don't let the last admin remove their own admin role by accident.
+  if (self && patch.role === "user" && existing.role === "admin" && getAll("users").filter(u => u.role === "admin").length <= 1) {
+    return res.status(400).json({ error: "You're the only admin. Make someone else an admin first." });
+  }
+  const updated = update("users", req.params.id, patch);
+  if (!self || "role" in patch || "orgKey" in patch) {
+    audit(req, "user_updated", { targetType: "user", targetId: existing.id, details: { fields: Object.keys(patch) } });
+  }
+  res.json(publicUser(updated));
 });
 
-app.put("/api/users/:id/password", (req, res) => {
-  const { current, next } = req.body;
-  const user = getById("users", req.params.id);
-  if (!user) return res.status(404).json({ error: "Not found" });
-  if (user.passwordHash && user.passwordHash !== hashPassword(current)) {
+app.put("/api/users/:id/password", async (req, res) => {
+  if (req.params.id !== req.user.id) return res.status(403).json({ error: "You can only change your own password" });
+  const { current, next } = req.body || {};
+  const user = getById("users", req.user.id);
+  const { ok } = await verifyPassword(storedHash(user), typeof current === "string" ? current : "");
+  if (!ok) {
+    audit(req, "password_change_failed", { targetType: "user", targetId: user.id, outcome: "denied" });
     return res.status(401).json({ error: "Current password is incorrect" });
   }
-  if (!next) return res.status(400).json({ error: "New password required" });
-  update("users", user.id, { passwordHash: hashPassword(next) });
-  res.json({ ok: true });
+  const problem = validateNewPassword(next, { email: user.email });
+  if (problem) return res.status(400).json({ error: problem });
+  update("users", user.id, await passwordFields(next));
+  const n = revokeUserSessions(user.id, { exceptId: req.session.id });
+  audit(req, "password_changed", { targetType: "user", targetId: user.id, details: { otherSessionsRevoked: n } });
+  res.json({ ok: true, otherSessionsRevoked: n });
 });
 
+// Admin reset: clears the password and signs the person out everywhere. They
+// then use "First time / forgot password", which needs an email code or an
+// approval from the Executive Secretary.
 app.post("/api/users/:id/reset-password", requireAdmin, (req, res) => {
   const user = getById("users", req.params.id);
   if (!user) return res.status(404).json({ error: "Not found" });
-  update("users", user.id, { passwordHash: null });
+  update("users", user.id, clearedPasswordFields());
+  const n = revokeUserSessions(user.id);
+  audit(req, "password_reset_by_admin", { targetType: "user", targetId: user.id, details: { sessionsRevoked: n } });
   res.json({ ok: true });
 });
 
+app.post("/api/users/:id/revoke-sessions", requireAdmin, (req, res) => {
+  const user = getById("users", req.params.id);
+  if (!user) return res.status(404).json({ error: "Not found" });
+  const n = revokeUserSessions(user.id, { exceptId: user.id === req.user.id ? req.session.id : null });
+  audit(req, "sessions_revoked_by_admin", { targetType: "user", targetId: user.id, details: { count: n } });
+  res.json({ ok: true, revoked: n });
+});
+
 app.delete("/api/users/:id", requireAdmin, (req, res) => {
+  if (req.params.id === req.user.id) return res.status(400).json({ error: "You can't delete your own account" });
+  revokeUserSessions(req.params.id);
   remove("users", req.params.id);
+  audit(req, "user_deleted", { targetType: "user", targetId: req.params.id });
   res.json({ ok: true });
+});
+
+// ─── WEBHOOK GUARD ────────────────────────────────────────────────────────────
+// GroupMe doesn't sign its callbacks. Optional hardening without breaking the
+// current setup: if GROUPME_WEBHOOK_TOKEN is set, the callback URL configured
+// in GroupMe must end with ?token=<that value>.
+app.use("/webhook/groupme", (req, res, next) => {
+  const expected = process.env.GROUPME_WEBHOOK_TOKEN;
+  if (!expected) return next();
+  const given = String(req.query.token || "");
+  const a = Buffer.from(given), b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+    console.warn("[GROUPME] Rejected webhook with a missing or wrong token");
+    return res.sendStatus(401);
+  }
+  next();
 });
 
 // ─── TWILIO WEBHOOK ───────────────────────────────────────────────────────────
@@ -1185,12 +1204,19 @@ app.post("/api/bishopric/notes", (req, res) => {
 });
 
 // ─── WARD COUNCIL ONENOTE WEBHOOK (receives pages from Make) ─────────────────
-const WC_ONENOTE_WEBHOOK_SECRET = process.env.WC_ONENOTE_WEBHOOK_SECRET || "placid-rose-wc-onenote-2026";
+// No built-in fallback secret: if the variable isn't set, the webhook is off.
+const WC_ONENOTE_WEBHOOK_SECRET = process.env.WC_ONENOTE_WEBHOOK_SECRET || "";
+if (!WC_ONENOTE_WEBHOOK_SECRET) console.warn("[ONENOTE-WC] WC_ONENOTE_WEBHOOK_SECRET is not set; the Ward Council OneNote webhook is disabled.");
+const secretMatches = (given, expected) => {
+  if (!expected || typeof given !== "string") return false;
+  const a = Buffer.from(given), b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
 
 app.post("/api/wardcouncil/onenote/webhook", (req, res) => {
   const { webhookSecret, title, content, createdAt } = req.body;
 
-  if (webhookSecret !== WC_ONENOTE_WEBHOOK_SECRET) {
+  if (!secretMatches(webhookSecret, WC_ONENOTE_WEBHOOK_SECRET)) {
     console.warn("[ONENOTE-WC] Rejected webhook — bad secret");
     return res.status(401).json({ error: "Unauthorized" });
   }
@@ -1261,7 +1287,8 @@ function htmlToPlainText(html) {
 }
 
 // ─── BISHOPRIC ONENOTE WEBHOOK (receives pages from Make) ────────────────────
-const ONENOTE_WEBHOOK_SECRET = process.env.ONENOTE_WEBHOOK_SECRET || "placid-rose-onenote-2026";
+const ONENOTE_WEBHOOK_SECRET = process.env.ONENOTE_WEBHOOK_SECRET || "";
+if (!ONENOTE_WEBHOOK_SECRET) console.warn("[ONENOTE] ONENOTE_WEBHOOK_SECRET is not set; the Bishopric OneNote webhook is disabled.");
 
 // Debug endpoint — shows last 5 webhook attempts regardless of success/failure
 app.get("/api/bishopric/onenote/debug", (req, res) => {
@@ -1279,7 +1306,7 @@ app.post("/api/bishopric/onenote/webhook", (req, res) => {
     id: randomUUID(),
     receivedAt: new Date().toISOString(),
     bodyKeys: Object.keys(req.body || {}),
-    secretMatch: (req.body?.webhookSecret === ONENOTE_WEBHOOK_SECRET),
+    secretMatch: secretMatches(req.body?.webhookSecret, ONENOTE_WEBHOOK_SECRET),
     hasContent: !!req.body?.content,
     hasTitle: !!req.body?.title,
     contentLength: (req.body?.content || "").length,
@@ -1288,7 +1315,7 @@ app.post("/api/bishopric/onenote/webhook", (req, res) => {
 
   const { webhookSecret, title, content, createdAt } = req.body;
 
-  if (webhookSecret !== ONENOTE_WEBHOOK_SECRET) {
+  if (!secretMatches(webhookSecret, ONENOTE_WEBHOOK_SECRET)) {
     console.warn("[ONENOTE] Rejected webhook — bad secret");
     return res.status(401).json({ error: "Unauthorized" });
   }
@@ -1429,151 +1456,191 @@ app.put("/api/sacrament/edits/:sundayKey", (req, res) => {
 });
 
 // ─── CALENDAR API ─────────────────────────────────────────────────────────────
+// Several Google calendars, each shown only to the callings allowed to see it
+// (see CALENDAR_ACCESS in security/permissions.js). The server filters by the
+// signed-in user's calling on every request; hiding a tab is not the control.
+const googleCalendarConfigured = () => !!process.env.GOOGLE_SERVICE_ACCOUNT_KEY && !!process.env.GOOGLE_CALENDAR_ID;
+function calendarIdFor(key) {
+  const cal = CALENDARS.find(c => c.key === key);
+  return cal ? process.env[cal.env] || "" : "";
+}
+// Calendars that exist on this deployment. Without Google credentials every
+// calendar is kept in the local database instead.
+function configuredCalendars() {
+  if (!googleCalendarConfigured()) return CALENDARS;
+  return CALENDARS.filter(c => !!process.env[c.env]);
+}
+function calendarsFor(user) {
+  const allowed = new Set(calendarKeysFor(user));
+  return configuredCalendars().filter(c => allowed.has(c.key));
+}
+function requestedCalendarKey(req) {
+  const key = String(req.query.calendar || req.body?.calendarKey || "ward");
+  if (!configuredCalendars().some(c => c.key === key)) return { error: [404, "Calendar not found"] };
+  if (!canUseCalendar(req.user, key)) {
+    audit(req, "access_denied", { details: { calendar: key }, outcome: "denied" });
+    return { error: [403, "You don't have access to that calendar"] };
+  }
+  return { key };
+}
+async function googleCalendarClient() {
+  const { google } = await import("googleapis");
+  const key = JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_KEY);
+  const auth = new google.auth.GoogleAuth({ credentials: key, scopes: ["https://www.googleapis.com/auth/calendar"] });
+  return google.calendar({ version: "v3", auth });
+}
+const toISO = (dt) => {
+  if (!dt) return undefined;
+  if (dt.includes("T") && !dt.includes("Z") && !dt.match(/[+-]\d{2}:\d{2}$/)) return new Date(dt).toISOString();
+  return dt;
+};
+function eventInput(body) {
+  const str = (v, n) => (typeof v === "string" ? v.slice(0, n) : "");
+  const out = {
+    title: str(body?.title, 200), start: str(body?.start, 40), end: str(body?.end, 40),
+    location: str(body?.location, 300), description: str(body?.description, 5000),
+  };
+  if (!out.title.trim() || !out.start) return { error: "Title and start time are required" };
+  if (Number.isNaN(Date.parse(out.start)) || (out.end && Number.isNaN(Date.parse(out.end)))) return { error: "Invalid date" };
+  return { ev: out };
+}
+
 app.get("/api/calendar/debug", async (req, res) => {
-  const calendarId = process.env.GOOGLE_CALENDAR_ID;
   const serviceKey = process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
-  if (!calendarId) return res.json({ error: "GOOGLE_CALENDAR_ID not set" });
   if (!serviceKey) return res.json({ error: "GOOGLE_SERVICE_ACCOUNT_KEY not set" });
   try {
     const key = JSON.parse(serviceKey);
-    res.json({ calendarId, serviceAccountEmail: key.client_email, keyType: key.type, ok: true });
+    res.json({
+      calendars: CALENDARS.map(c => ({ key: c.key, name: c.name, env: c.env, configured: !!process.env[c.env] })),
+      serviceAccountEmail: key.client_email, keyType: key.type, ok: true,
+    });
   } catch (err) {
-    res.json({ error: "Failed to parse GOOGLE_SERVICE_ACCOUNT_KEY: " + err.message });
+    res.json({ error: "Failed to parse GOOGLE_SERVICE_ACCOUNT_KEY" });
   }
 });
 
-app.get("/api/calendar/events", async (req, res) => {
-  const calendarId = process.env.GOOGLE_CALENDAR_ID;
-  const serviceKey = process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
+app.get("/api/calendar/list", (req, res) => {
+  res.json(calendarsFor(req.user).map(({ key, name, color }) => ({ key, name, color })));
+});
 
-  if (!calendarId || !serviceKey) {
-    return res.json(getAll("calendarEvents"));
+app.get("/api/calendar/events", async (req, res) => {
+  let cals = calendarsFor(req.user);
+  if (req.query.calendars) {
+    const want = new Set(String(req.query.calendars).split(","));
+    cals = cals.filter(c => want.has(c.key));
+  }
+  const tag = (c) => (e) => ({ ...e, calendarKey: c.key, calendarName: c.name, color: c.color });
+
+  if (!googleCalendarConfigured()) {
+    const keys = new Set(cals.map(c => c.key));
+    return res.json(getAll("calendarEvents")
+      .filter(e => keys.has(e.calendarKey || "ward"))
+      .map(e => tag(cals.find(c => c.key === (e.calendarKey || "ward")))(e)));
   }
 
   try {
-    const { google } = await import("googleapis");
-    const key = JSON.parse(serviceKey);
-    const auth = new google.auth.GoogleAuth({ credentials: key, scopes: ["https://www.googleapis.com/auth/calendar"] });
-    const calendar = google.calendar({ version: "v3", auth });
+    const calendar = await googleCalendarClient();
     const now = new Date();
-    const response = await calendar.events.list({
-      calendarId,
-      timeMin: new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString(),
-      timeMax: new Date(now.getFullYear(), now.getMonth() + 3, 0).toISOString(),
-      singleEvents: true,
-      orderBy: "startTime",
-      maxResults: 500,
-    });
-    const events = (response.data.items || []).map(ev => ({
-      id: ev.id,
-      title: ev.summary || "Untitled",
-      start: ev.start?.dateTime || ev.start?.date,
-      end: ev.end?.dateTime || ev.end?.date,
-      location: ev.location || "",
-      description: ev.description || "",
-      color: "#C9A84C",
+    const results = await Promise.allSettled(cals.map(async c => {
+      const response = await calendar.events.list({
+        calendarId: process.env[c.env],
+        timeMin: new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString(),
+        timeMax: new Date(now.getFullYear(), now.getMonth() + 3, 0).toISOString(),
+        singleEvents: true, orderBy: "startTime", maxResults: 500,
+      });
+      return (response.data.items || []).map(ev => tag(c)({
+        id: ev.id,
+        title: ev.summary || "Untitled",
+        start: ev.start?.dateTime || ev.start?.date,
+        end: ev.end?.dateTime || ev.end?.date,
+        location: ev.location || "",
+        description: ev.description || "",
+      }));
     }));
+    const failed = results.filter(r => r.status === "rejected");
+    failed.forEach(r => console.error("[CALENDAR]", r.reason?.message));
+    if (cals.length && failed.length === cals.length) return res.json({ error: "Couldn't load the calendar right now.", events: [] });
+    const events = results.filter(r => r.status === "fulfilled").flatMap(r => r.value)
+      .sort((a, b) => String(a.start).localeCompare(String(b.start)));
     res.json(events);
   } catch (err) {
     console.error("[CALENDAR]", err.message);
-    res.json({ error: err.message, events: [] });
+    res.json({ error: "Couldn't load the calendar right now.", events: [] });
   }
 });
 
 app.post("/api/calendar/events", async (req, res) => {
-  const calendarId = process.env.GOOGLE_CALENDAR_ID;
-  const serviceKey = process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
+  const { key, error } = requestedCalendarKey(req);
+  if (error) return res.status(error[0]).json({ error: error[1] });
+  const { ev, error: bad } = eventInput(req.body);
+  if (bad) return res.status(400).json({ error: bad });
 
-  if (!calendarId || !serviceKey) {
-    const ev = insert("calendarEvents", { id: randomUUID(), ...req.body, createdAt: new Date().toISOString() });
-    return res.json(ev);
+  if (!googleCalendarConfigured()) {
+    const saved = insert("calendarEvents", { id: randomUUID(), ...ev, calendarKey: key, createdBy: req.user.id, createdAt: new Date().toISOString() });
+    return res.json(saved);
   }
-
   try {
-    const { google } = await import("googleapis");
-    const key = JSON.parse(serviceKey);
-    const auth = new google.auth.GoogleAuth({ credentials: key, scopes: ["https://www.googleapis.com/auth/calendar"] });
-    const calendar = google.calendar({ version: "v3", auth });
-    const { title, start, end, location, description } = req.body;
-    const toISO = (dt) => {
-      if (!dt) return undefined;
-      if (dt.includes("T") && !dt.includes("Z") && !dt.match(/[+-]\d{2}:\d{2}$/)) {
-        return new Date(dt).toISOString();
-      }
-      return dt;
-    };
+    const calendar = await googleCalendarClient();
     const response = await calendar.events.insert({
-      calendarId,
+      calendarId: calendarIdFor(key),
       requestBody: {
-        summary: title, location, description,
-        start: { dateTime: toISO(start), timeZone: "America/Denver" },
-        end: { dateTime: toISO(end || start), timeZone: "America/Denver" },
+        summary: ev.title, location: ev.location, description: ev.description,
+        start: { dateTime: toISO(ev.start), timeZone: "America/Denver" },
+        end: { dateTime: toISO(ev.end || ev.start), timeZone: "America/Denver" },
       },
     });
-    res.json({ id: response.data.id, title, start, end, location, description });
+    res.json({ id: response.data.id, ...ev, calendarKey: key });
   } catch (err) {
     console.error("[CALENDAR]", err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: "Couldn't save the event." });
   }
 });
 
 app.put("/api/calendar/events/:id", async (req, res) => {
-  const calendarId = process.env.GOOGLE_CALENDAR_ID;
-  const serviceKey = process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
+  const { key, error } = requestedCalendarKey(req);
+  if (error) return res.status(error[0]).json({ error: error[1] });
+  const { ev, error: bad } = eventInput(req.body);
+  if (bad) return res.status(400).json({ error: bad });
 
-  if (!calendarId || !serviceKey) {
-    const updated = update("calendarEvents", req.params.id, req.body);
-    return res.json(updated);
+  if (!googleCalendarConfigured()) {
+    const existing = getById("calendarEvents", req.params.id);
+    if (!existing || (existing.calendarKey || "ward") !== key) return res.status(404).json({ error: "Not found" });
+    return res.json(update("calendarEvents", req.params.id, ev));
   }
-
   try {
-    const { google } = await import("googleapis");
-    const key = JSON.parse(serviceKey);
-    const auth = new google.auth.GoogleAuth({ credentials: key, scopes: ["https://www.googleapis.com/auth/calendar"] });
-    const calendar = google.calendar({ version: "v3", auth });
-    const { title, start, end, location, description } = req.body;
-    // Ensure full ISO datetime — datetime-local inputs omit timezone offset
-    const toISO = (dt) => {
-      if (!dt) return undefined;
-      if (dt.includes("T") && !dt.includes("Z") && !dt.match(/[+-]\d{2}:\d{2}$/)) {
-        return new Date(dt).toISOString();
-      }
-      return dt;
-    };
+    const calendar = await googleCalendarClient();
     await calendar.events.update({
-      calendarId, eventId: req.params.id,
+      calendarId: calendarIdFor(key), eventId: req.params.id,
       requestBody: {
-        summary: title, location, description,
-        start: { dateTime: toISO(start), timeZone: "America/Denver" },
-        end: { dateTime: toISO(end || start), timeZone: "America/Denver" },
+        summary: ev.title, location: ev.location, description: ev.description,
+        start: { dateTime: toISO(ev.start), timeZone: "America/Denver" },
+        end: { dateTime: toISO(ev.end || ev.start), timeZone: "America/Denver" },
       },
     });
-    res.json({ id: req.params.id, ...req.body });
+    res.json({ id: req.params.id, ...ev, calendarKey: key });
   } catch (err) {
     console.error("[CALENDAR]", err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: "Couldn't update the event." });
   }
 });
 
 app.delete("/api/calendar/events/:id", async (req, res) => {
-  const calendarId = process.env.GOOGLE_CALENDAR_ID;
-  const serviceKey = process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
+  const { key, error } = requestedCalendarKey(req);
+  if (error) return res.status(error[0]).json({ error: error[1] });
 
-  if (!calendarId || !serviceKey) {
+  if (!googleCalendarConfigured()) {
+    const existing = getById("calendarEvents", req.params.id);
+    if (!existing || (existing.calendarKey || "ward") !== key) return res.status(404).json({ error: "Not found" });
     remove("calendarEvents", req.params.id);
     return res.json({ ok: true });
   }
-
   try {
-    const { google } = await import("googleapis");
-    const key = JSON.parse(serviceKey);
-    const auth = new google.auth.GoogleAuth({ credentials: key, scopes: ["https://www.googleapis.com/auth/calendar"] });
-    const calendar = google.calendar({ version: "v3", auth });
-    await calendar.events.delete({ calendarId, eventId: req.params.id });
+    const calendar = await googleCalendarClient();
+    await calendar.events.delete({ calendarId: calendarIdFor(key), eventId: req.params.id });
     res.json({ ok: true });
   } catch (err) {
     console.error("[CALENDAR]", err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: "Couldn't delete the event." });
   }
 });
 
@@ -1654,7 +1721,14 @@ app.get("/api/config/:key", (req, res) => {
   res.json({ key: req.params.key, value: rec ? rec.value : null });
 });
 
+// Who may change each shared setting.
+const CONFIG_WRITERS = {
+  bishopric_onenote_url: canSeeBishopric,
+  wardcouncil_onenote_url: canSeeWardCouncil,
+};
 app.put("/api/config/:key", (req, res) => {
+  const canWrite = CONFIG_WRITERS[req.params.key] || isAdmin;
+  if (!canWrite(req.user)) return res.status(403).json({ error: "You don't have permission to change this setting" });
   const { value } = req.body;
   if (typeof value !== "string") return res.status(400).json({ error: "value must be a string" });
   const existing = getAll("appConfig").find(c => c.key === req.params.key);
@@ -1665,7 +1739,7 @@ app.put("/api/config/:key", (req, res) => {
 });
 
 // ─── CRON: Send weekly pulse every Wednesday at 9am ───────────────────────────
-cron.schedule("0 9 * * 3", async () => {
+scheduleJob("0 9 * * 3", async () => {
   console.log("[CRON] Sending weekly pulse to Ward Council group...");
   try {
     await sendPulse();
@@ -1680,7 +1754,7 @@ cron.schedule("0 9 * * 3", async () => {
 }, { timezone: "America/Denver" });
 
 // ─── CRON: Bishopric pulse every Thursday at 9am ──────────────────────────────
-cron.schedule("0 9 * * 4", async () => {
+scheduleJob("0 9 * * 4", async () => {
   console.log("[CRON] Sending bishopric pulse...");
   try {
     await sendBishopricPulse();
@@ -1691,7 +1765,7 @@ cron.schedule("0 9 * * 4", async () => {
 }, { timezone: "America/Denver" });
 
 // ─── CRON: Send bishopric agenda every Saturday at 8am ───────────────────────
-cron.schedule("0 8 * * 6", async () => {
+scheduleJob("0 8 * * 6", async () => {
   console.log("[CRON] Sending bishopric agenda...");
   const week = getWeekKey();
   const agendas = getAll("bishopricAgendas").filter(a => a.week === week && a.status === "draft");
@@ -1717,5 +1791,25 @@ cron.schedule("0 8 * * 6", async () => {
   }
 }, { timezone: "America/Denver" });
 
-const PORT = process.env.PORT || 3001;
-app.listen(PORT, () => console.log(`Ward Council server running on port ${PORT}`));
+// Unknown API paths get a JSON 404; other unknown paths get the app shell so
+// client-side navigation keeps working.
+app.use("/api", (req, res) => res.status(404).json({ error: "Not found" }));
+if (IS_PROD) {
+  app.get("*", (req, res, next) => {
+    if (req.method !== "GET" || req.path.startsWith("/webhook")) return next();
+    res.sendFile(join(__dirname, "dist", "index.html"), err => err && next());
+  });
+}
+// Never leak stack traces to the browser.
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  console.error("[ERROR]", req.method, req.path, err.message);
+  if (res.headersSent) return;
+  res.status(err.status && err.status < 500 ? err.status : 500).json({ error: err.status === 400 ? "Bad request" : "Something went wrong" });
+});
+
+export { app };
+if (process.env.NODE_ENV !== "test") {
+  const PORT = process.env.PORT || 3001;
+  app.listen(PORT, () => console.log(`Ward Council server running on port ${PORT}`));
+}

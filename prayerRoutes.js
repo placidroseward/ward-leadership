@@ -4,6 +4,8 @@
 // Sheet, and the list is written back to a tab in that sheet.
 import express from "express";
 import cron from "node-cron";
+// Background jobs are skipped under automated tests.
+const scheduleJob = (...a) => (process.env.NODE_ENV === "test" ? null : cron.schedule(...a));
 import { randomUUID } from "crypto";
 import { getAll, getById, insert, update, remove, replaceAll } from "./src/lib/storage.js";
 import * as L from "./src/lib/prayerList.js";
@@ -33,9 +35,9 @@ function getState() {
 function setState(patch) { getState(); return update(STATE, "main", patch); }
 const settingsOf = (st) => ({ ...L.DEFAULT_SETTINGS, ...(st.settings || {}) });
 
+// The signed-in user comes from the server session (never a client header).
 function userFrom(req) {
-  const id = req.headers["x-user-id"];
-  return id ? getAll("users").find(u => u.id === id) : null;
+  return req.user || null;
 }
 function requireBishopricTab(req, res, next) {
   const u = userFrom(req);
@@ -479,7 +481,7 @@ export function registerPrayerRoutes(app) {
   });
 
   // Hourly sync so "Last Prayed" stays current without opening the page.
-  cron.schedule("7 * * * *", () => { if (S.sheetsConfigured()) syncFromSheet().catch(() => {}); }, { timezone: "America/Denver" });
+  scheduleJob("7 * * * *", () => { if (S.sheetsConfigured()) syncFromSheet().catch(() => {}); }, { timezone: "America/Denver" });
 }
 
 function pick(o, keys) { const out = {}; for (const k of keys) if (k in o) out[k] = o[k]; return out; }

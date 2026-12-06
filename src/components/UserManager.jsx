@@ -9,6 +9,8 @@ function EditUserModal({ user, api, currentUser, orgs, onSave, onClose }) {
     phone: user.phone || "",
     role: user.role === "admin" ? "admin" : "user",
     orgKey: user.orgKey || "",
+    gender: user.gender || "",
+    canApproveVerification: user.canApproveVerification === true,
   });
   const [msg, setMsg] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -22,7 +24,7 @@ function EditUserModal({ user, api, currentUser, orgs, onSave, onClose }) {
     try {
       const res = await fetch(`${api}/api/users/${user.id}`, {
         method: "PUT",
-        headers: { "Content-Type": "application/json", "x-user-id": currentUser.id },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
       const data = await res.json();
@@ -34,18 +36,26 @@ function EditUserModal({ user, api, currentUser, orgs, onSave, onClose }) {
   };
 
   const resetPassword = async () => {
-    if (!window.confirm(`Reset password for ${user.firstName}? They will set a new one on next login.`)) return;
+    if (!window.confirm(`Reset password for ${user.firstName}? They'll be signed out everywhere and will need an email code or your verification to set a new one.`)) return;
     setResetting(true);
     try {
       const res = await fetch(`${api}/api/users/${user.id}/reset-password`, {
         method: "POST",
-        headers: { "x-user-id": currentUser.id },
       });
       const data = await res.json();
       if (data.error) throw new Error(data.error);
-      setMsg("Password reset — user will set a new one on next login");
+      setMsg("Password reset and signed out everywhere. They'll use \"First time signing in, or forgot your password?\" to set a new one.");
     } catch (e) { setMsg("Error: " + e.message); }
     setResetting(false);
+  };
+
+  const signOutEverywhere = async () => {
+    try {
+      const res = await fetch(`${api}/api/users/${user.id}/revoke-sessions`, { method: "POST" });
+      const data = await res.json();
+      if (data.error) throw new Error(data.error);
+      setMsg(`Signed out of ${data.revoked} session${data.revoked === 1 ? "" : "s"}.`);
+    } catch (e) { setMsg("Error: " + e.message); }
   };
 
   return (
@@ -102,23 +112,47 @@ function EditUserModal({ user, api, currentUser, orgs, onSave, onClose }) {
             </div>
           </div>
           <div className="field">
+            <label className="label">Brother / Sister</label>
+            <select className="input" value={form.gender} onChange={e => f("gender", e.target.value)}>
+              <option value="">— Not set —</option>
+              <option value="brother">Brother</option>
+              <option value="sister">Sister</option>
+            </select>
+            <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 4 }}>Used for the title shown in the app (e.g. "Sister Smith").</div>
+          </div>
+          <div className="field">
             <label className="label">Organization</label>
             <select className="input" value={form.orgKey || ""} onChange={e => f("orgKey", e.target.value)}>
               <option value="">— No organization —</option>
               {orgs.map(o => <option key={o.key} value={o.key}>{o.name}</option>)}
             </select>
             <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 4 }}>
-              Determines tab access. Bishopric, Executive Secretary, and Ward Clerk see the Bishopric tab. All other orgs see Ward Council and Mission Plan.
+              Determines access. Bishopric, Executive Secretary, and Ward Clerk can open Bishopric; every council organization can open Ward Council. Calendars follow the calling.
             </div>
           </div>
+          {form.role === "admin" && form.orgKey !== "exec_secretary" && (
+            <div style={{ display: "flex", gap: 10, alignItems: "flex-start", marginBottom: 16 }}>
+              <input type="checkbox" id="approver" checked={form.canApproveVerification}
+                onChange={e => f("canApproveVerification", e.target.checked)}
+                style={{ accentColor: "var(--gold)", width: 14, height: 14, marginTop: 2 }} />
+              <label htmlFor="approver" style={{ fontSize: 12, color: "var(--text-dim)" }}>
+                Backup sign-in verification approver (the Executive Secretary always is one). Useful so someone can verify the Executive Secretary.
+              </label>
+            </div>
+          )}
           {msg && (
             <div style={{ fontSize: 11, marginBottom: 14, color: msg.startsWith("Error") ? "var(--danger)" : "var(--success)" }}>{msg}</div>
           )}
           <div style={{ display: "flex", gap: 8, justifyContent: "space-between", alignItems: "center" }}>
-            <button className="btn btn-ghost" style={{ fontSize: 10, color: "var(--text-muted)" }}
-              onClick={resetPassword} disabled={resetting}>
-              {resetting ? "Resetting..." : "↺ Reset Password"}
-            </button>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
+              <button className="btn btn-ghost" style={{ fontSize: 10, color: "var(--text-muted)" }}
+                onClick={resetPassword} disabled={resetting}>
+                {resetting ? "Resetting..." : "↺ Reset Password"}
+              </button>
+              <button className="btn btn-ghost" style={{ fontSize: 10, color: "var(--text-muted)" }} onClick={signOutEverywhere}>
+                ⎋ Sign out everywhere
+              </button>
+            </div>
             <div style={{ display: "flex", gap: 8 }}>
               <button className="btn btn-outline" onClick={onClose}>Cancel</button>
               <button className="btn btn-gold" onClick={save} disabled={saving}>
@@ -148,7 +182,7 @@ function SacramentTimeSettings({ api, currentUser }) {
   const [msg, setMsg] = useState(null);
 
   const load = () => {
-    fetch(`${api}/api/config/sacramentMeetingSchedule`, { headers: { "x-user-id": currentUser.id } })
+    fetch(`${api}/api/config/sacramentMeetingSchedule`, {})
       .then(r => r.json())
       .then(data => {
         let parsed = {};
@@ -164,7 +198,7 @@ function SacramentTimeSettings({ api, currentUser }) {
   const persist = async (next) => {
     const res = await fetch(`${api}/api/config/sacramentMeetingSchedule`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json", "x-user-id": currentUser.id },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ value: JSON.stringify(next) }),
     });
     const data = await res.json();
@@ -243,20 +277,20 @@ export default function UserManager({ api, currentUser }) {
   const [orgs, setOrgs] = useState([]);
   const [form, setForm] = useState({
     firstName: "", lastName: "", email: "", calling: "",
-    phone: "", role: "user", orgKey: "",
+    phone: "", role: "user", orgKey: "", gender: "",
   });
   const [msg, setMsg] = useState(null);
   const [loading, setLoading] = useState(true);
   const [editingUser, setEditingUser] = useState(null);
 
   const load = () => {
-    fetch(`${api}/api/users`, { headers: { "x-user-id": currentUser.id } })
+    fetch(`${api}/api/users`, {})
       .then(r => r.json()).then(data => { setUsers(data); setLoading(false); }).catch(() => setLoading(false));
   };
 
   useEffect(() => {
     load();
-    fetch(`${api}/api/orgs`, { headers: { "x-user-id": currentUser.id } })
+    fetch(`${api}/api/orgs`, {})
       .then(r => r.json()).then(data => { if (Array.isArray(data)) setOrgs(data); })
       .catch(() => {});
   }, []);
@@ -266,13 +300,13 @@ export default function UserManager({ api, currentUser }) {
     try {
       const res = await fetch(`${api}/api/users`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-user-id": currentUser.id },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
       const data = await res.json();
       if (data.error) throw new Error(data.error);
-      setForm({ firstName: "", lastName: "", email: "", calling: "", phone: "", role: "user", orgKey: "" });
-      setMsg("User added — they can set their password on first login");
+      setForm({ firstName: "", lastName: "", email: "", calling: "", phone: "", role: "user", orgKey: "", gender: "" });
+      setMsg("User added. They choose \"First time signing in\" and need an email code or your verification.");
       setTimeout(() => setMsg(null), 3000);
       load();
     } catch (e) { setMsg("Error: " + e.message); }
@@ -281,7 +315,7 @@ export default function UserManager({ api, currentUser }) {
   const remove = async (id) => {
     if (id === currentUser.id) return setMsg("You cannot remove yourself");
     if (!window.confirm("Remove this user? They will no longer be able to log in.")) return;
-    await fetch(`${api}/api/users/${id}`, { method: "DELETE", headers: { "x-user-id": currentUser.id } });
+    await fetch(`${api}/api/users/${id}`, { method: "DELETE" });
     load();
   };
 
@@ -297,8 +331,10 @@ export default function UserManager({ api, currentUser }) {
       )}
       <div style={{ fontFamily: "var(--font-display)", fontSize: 20, color: "var(--text)", marginBottom: 6 }}>User Management</div>
       <div style={{ fontSize: 12, color: "var(--text-dim)", marginBottom: 24 }}>
-        Tab access is determined by organization. Bishopric orgs see the Bishopric tab; all others see Ward Council and Mission Plan.
+        Access is decided by the server from each person's organization and calling. Everyone sees the same four tabs; areas outside their calling stay locked.
       </div>
+
+      <SecurityPanel api={api} />
 
         <SacramentTimeSettings api={api} currentUser={currentUser} />      
         {/* Add user form */}
@@ -338,13 +374,21 @@ export default function UserManager({ api, currentUser }) {
           </div>
         </div>
         <div className="field" style={{ marginBottom: 12 }}>
+          <label className="label">Brother / Sister</label>
+          <select className="input" value={form.gender} onChange={e => f("gender", e.target.value)}>
+            <option value="">— Not set —</option>
+            <option value="brother">Brother</option>
+            <option value="sister">Sister</option>
+          </select>
+        </div>
+        <div className="field" style={{ marginBottom: 12 }}>
           <label className="label">Organization</label>
           <select className="input" value={form.orgKey || ""} onChange={e => f("orgKey", e.target.value)}>
             <option value="">— No organization —</option>
             {orgs.map(o => <option key={o.key} value={o.key}>{o.name}</option>)}
           </select>
           <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 4 }}>
-            Bishopric, Executive Secretary, and Ward Clerk orgs grant Bishopric tab access. All other orgs grant Ward Council and Mission Plan access.
+            Bishopric, Executive Secretary, and Ward Clerk orgs can open Bishopric. Every council organization can open Ward Council (including Mission Plan).
           </div>
         </div>
         {msg && <div style={{ fontSize: 11, color: msg.startsWith("Error") ? "var(--danger)" : "var(--success)", marginBottom: 10 }}>{msg}</div>}
@@ -378,7 +422,8 @@ export default function UserManager({ api, currentUser }) {
               {u.id === currentUser.id && <span style={{ fontSize: 10, color: "var(--gold)", marginLeft: 8 }}>YOU</span>}
             </div>
             <div style={{ fontSize: 11, color: "var(--text-dim)" }}>{u.email}</div>
-            {u.calling && <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 2 }}>{u.calling}</div>}
+            {u.calling && <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 2 }}>{u.calling}{u.title ? ` · shown as “${u.title}”` : ""}</div>}
+            {!u.hasPassword && <div style={{ fontSize: 10, color: "var(--warning)", marginTop: 2 }}>No password set yet</div>}
             {u.org && (
               <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 2 }}>
                 <span style={{
@@ -417,6 +462,44 @@ export default function UserManager({ api, currentUser }) {
           </div>
         </div>
       ))}
+    </div>
+  );
+}
+
+// Security status and the audit log (admins only; the server enforces it).
+function SecurityPanel({ api }) {
+  const [open, setOpen] = useState(false);
+  const [status, setStatus] = useState(null);
+  const [log, setLog] = useState([]);
+  useEffect(() => {
+    fetch(`${api}/api/admin/security-status`).then(r => r.json()).then(d => !d.error && setStatus(d)).catch(() => {});
+  }, [api]);
+  useEffect(() => {
+    if (open) fetch(`${api}/api/admin/audit?limit=200`).then(r => r.json()).then(d => Array.isArray(d) && setLog(d)).catch(() => {});
+  }, [api, open]);
+  if (!status) return null;
+  return (
+    <div style={{ background: "var(--surface2)", border: "1px solid var(--border)", borderRadius: "var(--radius-lg)", padding: 16, marginBottom: 24 }}>
+      <div style={{ fontFamily: "var(--font-display)", fontSize: 15, color: "var(--text)", marginBottom: 8 }}>Security</div>
+      <div style={{ fontSize: 11, color: "var(--text-dim)", lineHeight: 1.8 }}>
+        Passwords on Argon2id: {status.argon2idPasswordHashes} · still on the old format (upgrade at next sign-in): {status.legacyPasswordHashes} · no password yet: {status.noPasswordYet}<br />
+        Email codes: {status.emailCodes ? "on" : "off (people get a code from a verification approver instead)"} · New-device check: {status.deviceVerification ? "on" : "off"}<br />
+        Verification approvers: {status.approvers.length ? status.approvers.join(", ") : "none"}
+      </div>
+      <button className="btn btn-ghost" style={{ fontSize: 10, marginTop: 6 }} onClick={() => setOpen(o => !o)}>
+        {open ? "Hide audit log" : "Show audit log"}
+      </button>
+      {open && (
+        <div className="scroll" style={{ maxHeight: 320, marginTop: 8, fontSize: 10, fontFamily: "var(--font-mono)" }}>
+          {log.map(e => (
+            <div key={e.id} style={{ padding: "5px 0", borderBottom: "1px solid var(--border)", color: e.outcome === "ok" ? "var(--text-dim)" : "var(--danger)" }}>
+              {new Date(e.at).toLocaleString()} · {e.actorName || "—"} · {e.action}
+              {e.details?.path ? ` ${e.details.method || ""} ${e.details.path}` : ""}
+              {e.details?.reason ? ` · “${e.details.reason}”` : ""}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
