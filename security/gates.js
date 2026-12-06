@@ -4,13 +4,12 @@
 import { isAdmin, canSeeBishopric, canSeeWardCouncil } from "./permissions.js";
 import { audit } from "./core.js";
 
-// Public: sign-in flow, and machine webhooks that carry their own secret.
+// Public: sign-in flow.
 export const PUBLIC_API = [
   /^\/api\/auth\/(me|options|login|logout|recovery\/start|verify)$/,
-  /^\/api\/(wardcouncil|bishopric)\/onenote\/webhook$/,
 ];
-// Paths exempt from the CSRF header check (server-to-server webhooks).
-export const CSRF_EXEMPT = [/^\/api\/(wardcouncil|bishopric)\/onenote\/webhook$/];
+// Paths exempt from the CSRF header check (server-to-server webhooks). None today.
+export const CSRF_EXEMPT = [];
 
 const RULES = [
   { rx: /^\/api\/admin(\/|$)/, check: isAdmin, msg: "Admin access required" },

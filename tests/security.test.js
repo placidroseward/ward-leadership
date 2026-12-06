@@ -14,9 +14,6 @@ process.env.NODE_ENV = "test";
 process.env.ARGON2_MEMORY_KIB = "1024";
 delete process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
 delete process.env.GOOGLE_CALENDAR_ID;
-delete process.env.ONENOTE_WEBHOOK_SECRET;
-// Pasted with quotes and a trailing newline, as can happen in Railway.
-process.env.WC_ONENOTE_WEBHOOK_SECRET = ' "wc-test-secret-0123456789"\n';
 
 const legacy = (pw) => createHash("sha256").update(pw + "wc-salt-2026").digest("hex");
 const PW = "correct horse 1";
@@ -374,25 +371,11 @@ test("existing features still answer for the right people", async () => {
   assert.ok(db().auditLog.some(e => e.action === "sensitive_read" && e.details.path === "/api/prayer-list"));
 });
 
-test("OneNote webhook is off without a configured secret", async () => {
-  const r = await client()("POST", "/api/bishopric/onenote/webhook", { webhookSecret: "placid-rose-onenote-2026", title: "x" }, { csrf: false });
-  assert.equal(r.status, 401);
-});
-
-test("Ward Council webhook accepts the secret even if Railway kept quotes", async () => {
-  const c = client();
-  const ok = await c("POST", "/api/wardcouncil/onenote/webhook", { webhookSecret: "wc-test-secret-0123456789", title: "Agenda", content: "<p>Hi</p>" }, { csrf: false });
-  assert.equal(ok.status, 200);
-  const bad = await c("POST", "/api/wardcouncil/onenote/webhook", { webhookSecret: "nope", title: "x" }, { csrf: false });
-  assert.equal(bad.status, 401);
-  assert.match(bad.data.reason, /4 characters but the server expects 25/);
-  assert.ok(!JSON.stringify(bad.data).includes("wc-test-secret"));
-  const missing = await c("POST", "/api/wardcouncil/onenote/webhook", { secret: "x", title: "x" }, { csrf: false });
-  assert.match(missing.data.reason, /no "webhookSecret" field/);
-  const res = await fetch(base + "/api/wardcouncil/onenote/webhook", { method: "POST", headers: { "Content-Type": "text/plain" }, body: "webhookSecret=x" });
-  assert.equal(res.status, 401);
-  assert.match((await res.json()).reason, /No JSON body/);
-  const log = db().wardCouncilWebhookLog;
-  assert.ok(log.length >= 4);
-  assert.ok(!JSON.stringify(log).includes("wc-test-secret"));
+test("Old OneNote webhooks are gone and no longer public", async () => {
+  for (const area of ["bishopric", "wardcouncil"]) {
+    const noCsrf = await client()("POST", `/api/${area}/onenote/webhook`, { webhookSecret: "placid-rose-onenote-2026", title: "x" }, { csrf: false });
+    assert.equal(noCsrf.status, 403);
+    const anon = await client()("POST", `/api/${area}/onenote/webhook`, { webhookSecret: "placid-rose-onenote-2026", title: "x" });
+    assert.equal(anon.status, 401);
+  }
 });

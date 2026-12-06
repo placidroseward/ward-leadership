@@ -240,7 +240,7 @@ export default function AgendaBuilder({ api, week }) {
             {["url", "text"].map(m => (
               <button key={m} className="btn btn-ghost" style={{ fontSize: 10, padding: "3px 8px", background: minutesMode === m ? "var(--surface3)" : "transparent", color: minutesMode === m ? "var(--gold)" : "var(--text-muted)" }}
                 onClick={() => setMinutesMode(m)}>
-                {m === "url" ? "OneNote Link" : "Paste Text"}
+                {m === "url" ? "Link" : "Paste Text"}
               </button>
             ))}
           </div>
@@ -248,7 +248,7 @@ export default function AgendaBuilder({ api, week }) {
             <input
               className="input"
               style={{ fontSize: 11, marginBottom: 8 }}
-              placeholder="Paste OneNote share link..."
+              placeholder="Paste a link to the minutes..."
               value={minutesUrl}
               onChange={e => { setMinutesUrl(e.target.value); setMinutesSaved(false); }}
             />

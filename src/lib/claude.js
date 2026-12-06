@@ -322,7 +322,7 @@ Bishopric meetings are typically 60-90 minutes and include the Bishop, First Cou
 ## Agenda items from SMS (this week):
 ${inboxSummary}
 
-## Meeting notes / OneNote content:
+## Meeting notes:
 ${notesSummary}
 
 ## Member check-in responses:
