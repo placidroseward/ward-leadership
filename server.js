@@ -1392,19 +1392,39 @@ function eventInput(body) {
   return { ev: out };
 }
 
+// Admin check of every calendar: is its id set, and can the service account
+// actually read it? A calendar the service account hasn't been shared on comes
+// back "notFound" from Google.
 app.get("/api/calendar/debug", async (req, res) => {
   const serviceKey = process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
   if (!serviceKey) return res.json({ error: "GOOGLE_SERVICE_ACCOUNT_KEY not set" });
-  try {
-    const key = JSON.parse(serviceKey);
-    res.json({
-      calendars: CALENDARS.map(c => ({ key: c.key, name: c.name, env: c.env, configured: !!process.env[c.env] })),
-      serviceAccountEmail: key.client_email, keyType: key.type, ok: true,
-    });
-  } catch (err) {
-    res.json({ error: "Failed to parse GOOGLE_SERVICE_ACCOUNT_KEY" });
-  }
+  let key;
+  try { key = JSON.parse(serviceKey); } catch { return res.json({ error: "Failed to parse GOOGLE_SERVICE_ACCOUNT_KEY" }); }
+  let calendar = null;
+  try { calendar = await googleCalendarClient(); } catch (err) { /* reported per calendar below */ }
+  const calendars = await Promise.all(CALENDARS.map(async c => {
+    const out = { key: c.key, name: c.name, env: c.env, configured: !!process.env[c.env] };
+    if (!out.configured || !calendar) return out;
+    try {
+      await calendar.events.list({ calendarId: process.env[c.env], maxResults: 1, timeMin: new Date().toISOString() });
+      out.readable = true;
+    } catch (err) {
+      out.readable = false;
+      out.problem = calendarProblem(err, key.client_email);
+    }
+    return out;
+  }));
+  res.json({ calendars, serviceAccountEmail: key.client_email, keyType: key.type, ok: true });
 });
+
+// Plain-language reason a calendar couldn't be read.
+function calendarProblem(err, serviceEmail) {
+  const code = err?.code || err?.response?.status;
+  const who = serviceEmail ? ` (${serviceEmail})` : "";
+  if (code === 404) return `Calendar not found. Check the calendar ID, and share the calendar with the service account${who}.`;
+  if (code === 403) return `No access. Share the calendar with the service account${who}.`;
+  return err?.message || "Unknown error";
+}
 
 app.get("/api/calendar/list", (req, res) => {
   res.json(calendarsFor(req.user).map(({ key, name, color }) => ({ key, name, color })));
@@ -1444,11 +1464,15 @@ app.get("/api/calendar/events", async (req, res) => {
         description: ev.description || "",
       }));
     }));
-    const failed = results.filter(r => r.status === "rejected");
-    failed.forEach(r => console.error("[CALENDAR]", r.reason?.message));
-    if (cals.length && failed.length === cals.length) return res.json({ error: "Couldn't load the calendar right now.", events: [] });
+    const failed = cals.map((c, i) => ({ c, r: results[i] })).filter(x => x.r.status === "rejected");
+    failed.forEach(({ c, r }) => console.error(`[CALENDAR] ${c.key} (${c.env}):`, r.reason?.code || "", r.reason?.message));
+    const unavailable = failed.map(({ c }) => ({ key: c.key, name: c.name }));
+    if (cals.length && failed.length === cals.length) return res.json({ error: "Couldn't load the calendar right now.", events: [], unavailable });
     const events = results.filter(r => r.status === "fulfilled").flatMap(r => r.value)
-      .sort((a, b) => String(a.start).localeCompare(String(b.start)));
+      .sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+    // ?withStatus=1 also reports calendars that couldn't be read, so pages can
+    // say so instead of quietly showing fewer events.
+    if (req.query.withStatus) return res.json({ events, unavailable });
     res.json(events);
   } catch (err) {
     console.error("[CALENDAR]", err.message);
