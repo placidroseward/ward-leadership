@@ -11,26 +11,28 @@ import SacramentProgram from "./components/SacramentProgram.jsx";
 import WardCalendar from "./components/WardCalendar.jsx";
 import PrayerList from "./components/PrayerList.jsx";
 import MemberCallings from "./components/MemberCallings.jsx";
+import HomeWorkspace, { Restricted } from "./components/HomeWorkspace.jsx";
+import VerificationRequests from "./components/VerificationRequests.jsx";
 
 const API = import.meta.env.VITE_API_URL || "";
 
-const BISHOPRIC_ORGS = new Set(["bishopric", "exec_secretary", "ward_clerk"]);
-const COUNCIL_ORGS   = new Set(["bishopric", "exec_secretary", "ward_clerk", "relief_society", "elders_quorum", "young_women", "primary", "sunday_school", "ward_mission"]);
-
-// Tab access is determined by orgKey. adminOnly tabs require role=admin.
+// Everyone gets the same four tabs. Tabs are navigation only: the server
+// decides what each person can read or change, and areas outside someone's
+// calling show a short "not available" note.
 const TOP_NAV = [
-  { id: "wardcouncil", label: "Ward Council",  icon: "◈", councilOnly: true },
-  { id: "mission",    label: "Mission Plan",  icon: "✦", councilOnly: true },
-  { id: "bishopric",  label: "Bishopric",     icon: "◉", bishopricOnly: true },
-  { id: "calendar",   label: "Ward Calendar", icon: "◎" },
-  { id: "users",      label: "Users",         icon: "◇", adminOnly: true },
+  { id: "home",        label: "Home",         icon: "⌂" },
+  { id: "wardcouncil", label: "Ward Council", icon: "◈" },
+  { id: "bishopric",   label: "Bishopric",    icon: "◉" },
+  { id: "calendar",    label: "Calendar",     icon: "◎" },
 ];
+const ADMIN_NAV = { id: "users", label: "Users", icon: "◇" };
 
 const SUBTABS = {
   wardcouncil: [
     { id: "pulse", label: "Weekly Pulse" },
     { id: "agenda", label: "Agenda Builder" },
     { id: "goals", label: "Goals & Collaboration" },
+    { id: "mission", label: "Mission Plan" },
     { id: "wardcouncil-notebook", label: "Notebook" },
   ],
   bishopric: [
@@ -43,8 +45,9 @@ const SUBTABS = {
 };
 
 export default function App() {
-  const [topTab, setTopTab] = useState("wardcouncil");
+  const [topTab, setTopTab] = useState("home");
   const [subTab, setSubTab] = useState("pulse");
+  const [usersPanel, setUsersPanel] = useState("users"); // users | verification
   const [week, setWeek] = useState(null);
   const [user, setUser] = useState(null);
   // Directory-upload reminder for the prayer-list owner only (see /api/prayer-reminder).
@@ -62,18 +65,19 @@ export default function App() {
   const [editingWcOneNote, setEditingWcOneNote] = useState(false);
   const [wcOneNoteDraft, setWcOneNoteDraft] = useState("");
 
+  // The server session (an HttpOnly cookie) is the only proof of sign-in.
   useEffect(() => {
-    const saved = localStorage.getItem("wc_user");
-    if (saved) {
-      try {
-        const u = JSON.parse(saved);
-        if (u.stayLoggedIn) {
-          setUser(u);
-          if (u.lightMode) setLightMode(u.lightMode === true);
-        }
-      } catch {}
-    }
-    setAuthChecked(true);
+    localStorage.removeItem("wc_user"); // left over from the old browser-only sign-in
+    fetch(`${API}/api/auth/me`).then(async r => {
+      if (r.ok) {
+        const d = await r.json();
+        setUser(d.user);
+        if (d.user?.lightMode !== undefined) setLightMode(d.user.lightMode === true);
+      }
+    }).catch(() => {}).finally(() => setAuthChecked(true));
+    const onSignedOut = () => setUser(null);
+    window.addEventListener("wc:signed-out", onSignedOut);
+    return () => window.removeEventListener("wc:signed-out", onSignedOut);
   }, []);
 
   useEffect(() => {
@@ -81,15 +85,15 @@ export default function App() {
   }, [user]);
 
   const checkPrayerReminder = () => {
-    if (!user) { setPrayerReminder(null); return; }
-    fetch(`${API}/api/prayer-reminder`, { headers: { "x-user-id": user.id } })
+    if (!user || !user.permissions?.bishopric) { setPrayerReminder(null); return; }
+    fetch(`${API}/api/prayer-reminder`)
       .then(r => r.json()).then(d => setPrayerReminder(d && d.show ? d : null)).catch(() => {});
   };
   useEffect(() => { checkPrayerReminder(); }, [user]);
 
   useEffect(() => {
-    if (!user) { setCallingsOverdue(0); return; }
-    fetch(`${API}/api/member-callings/alerts`, { headers: { "x-user-id": user.id } })
+    if (!user || !user.permissions?.bishopric) { setCallingsOverdue(0); return; }
+    fetch(`${API}/api/member-callings/alerts`)
       .then(r => r.json()).then(d => setCallingsOverdue(d?.overdue || 0)).catch(() => {});
   }, [user]);
 
@@ -99,7 +103,8 @@ export default function App() {
   // server-backed), push the local value up so it isn't lost.
   useEffect(() => {
     if (!user) return;
-    const syncNotebookUrl = (key, setter) => {
+    const syncNotebookUrl = (key, setter, allowed) => {
+      if (!allowed) return;
       fetch(`${API}/api/config/${key}`).then(r => r.json()).then(data => {
         if (data?.value) {
           setter(data.value);
@@ -116,41 +121,20 @@ export default function App() {
         }
       }).catch(() => {});
     };
-    syncNotebookUrl("bishopric_onenote_url", setOneNoteUrl);
-    syncNotebookUrl("wardcouncil_onenote_url", setWcOneNoteUrl);
+    syncNotebookUrl("bishopric_onenote_url", setOneNoteUrl, user.permissions?.bishopric);
+    syncNotebookUrl("wardcouncil_onenote_url", setWcOneNoteUrl, user.permissions?.wardCouncil);
   }, [user]);
 
-  // If the currently-selected top tab isn't visible to this user (e.g. a
-  // non-council user landed on the "wardcouncil" default), fall back to the
-  // first tab they can see. Declared here, above the early returns, to satisfy
-  // the rules of hooks.
-  useEffect(() => {
-    if (!user) return;
-    const visible = TOP_NAV.filter(n => {
-      if (n.bishopricOnly && !BISHOPRIC_ORGS.has(user.orgKey) && user.role !== "admin") return false;
-      if (n.councilOnly   && !COUNCIL_ORGS.has(user.orgKey)   && user.role !== "admin") return false;
-      if (n.adminOnly     && user.role !== "admin") return false;
-      return true;
-    });
-    if (!visible.find(n => n.id === topTab) && visible.length > 0) {
-      const next = visible[0];
-      setTopTab(next.id);
-      const subs = SUBTABS[next.id];
-      if (subs) setSubTab(subs[0].id);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user]);
-
-  const handleLogin = (u, stay) => {
-    const userData = { ...u, stayLoggedIn: stay };
-    setUser(userData);
-    if (stay) localStorage.setItem("wc_user", JSON.stringify(userData));
-    else localStorage.removeItem("wc_user");
+  const handleLogin = (u) => {
+    setUser(u);
+    setTopTab("home");
+    if (u?.lightMode !== undefined) setLightMode(u.lightMode === true);
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem("wc_user");
+  const handleLogout = async () => {
+    try { await fetch(`${API}/api/auth/logout`, { method: "POST" }); } catch {}
     setUser(null);
+    setShowProfile(false);
   };
 
   const handleToggleLightMode = () => {
@@ -166,22 +150,8 @@ export default function App() {
   };
 
   const handleUpdateUser = (updated) => {
-    const merged = { ...updated, stayLoggedIn: user.stayLoggedIn };
-    setUser(merged);
-    if (merged.stayLoggedIn) localStorage.setItem("wc_user", JSON.stringify(merged));
+    setUser(updated);
     if (updated.lightMode !== undefined) setLightMode(updated.lightMode);
-  };
-
-  const canSeeBishopric = (u) => {
-    if (!u) return false;
-    if (u.role === "admin") return true;
-    return BISHOPRIC_ORGS.has(u.orgKey);
-  };
-
-  const canSeeWardCouncil = (u) => {
-    if (!u) return false;
-    if (u.role === "admin") return true;
-    return COUNCIL_ORGS.has(u.orgKey);
   };
 
   const handleTopTab = (id) => {
@@ -189,6 +159,13 @@ export default function App() {
     const subs = SUBTABS[id];
     if (subs) setSubTab(subs[0].id);
     setMobileMenuOpen(false);
+  };
+
+  // Shortcuts from the Home page.
+  const openFromHome = (target) => {
+    if (target === "member-callings" || target === "prayer-list") { setTopTab("bishopric"); setSubTab(target); return; }
+    if (target === "verification") { setTopTab("users"); setUsersPanel("verification"); return; }
+    handleTopTab(target);
   };
 
   const lm = lightMode;
@@ -201,13 +178,12 @@ export default function App() {
     </>
   );
 
-  const visibleTopNav = TOP_NAV.filter(n => {
-    if (n.bishopricOnly && !canSeeBishopric(user)) return false;
-    if (n.councilOnly   && !canSeeWardCouncil(user)) return false;
-    if (n.adminOnly     && user.role !== "admin")    return false;
-    return true;
-  });
-  const currentSubtabs = SUBTABS[topTab] || [];
+  const perms = user.permissions || {};
+  const isApprover = !!perms.approveVerification;
+  const showUsersTab = perms.admin || isApprover;
+  const desktopNav = showUsersTab ? [...TOP_NAV, ADMIN_NAV] : TOP_NAV;
+  const sectionAllowed = (topTab !== "wardcouncil" || perms.wardCouncil) && (topTab !== "bishopric" || perms.bishopric);
+  const currentSubtabs = sectionAllowed ? (SUBTABS[topTab] || []) : [];
 
   return (
     <>
@@ -220,6 +196,7 @@ export default function App() {
           onClose={() => setShowProfile(false)}
           lightMode={lightMode}
           onToggleLightMode={handleToggleLightMode}
+          onSignOut={handleLogout}
         />
       )}
 
@@ -236,20 +213,21 @@ export default function App() {
               {mobileMenuOpen ? "✕" : "☰"}
             </button>
             <span className="header-title">
-              Placid Rose Leadership
-              <span>Executive Dashboard</span>
+              Placid Rose Ward
+              <span>Leadership</span>
             </span>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
             <div className="header-week hide-mobile">{week ? `Current: ${week}` : "Loading..."}</div>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span className="header-user-title">{user.title}</span>
               <button onClick={() => setShowProfile(true)} style={{
                 width: 32, height: 32, borderRadius: "50%",
                 background: "rgba(255,255,255,0.15)", border: "1px solid rgba(255,232,190,0.4)",
                 cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center",
                 fontFamily: "var(--font-display)", fontSize: 14, color: "var(--header-title)",
               }} title="My Profile">
-                {(user.firstName?.[0] || user.email?.[0] || "?").toUpperCase()}
+                {((user.firstName?.[0] || user.email?.[0] || "?") + (user.lastName?.[0] || "")).toUpperCase()}
               </button>
               <button className="btn btn-ghost hide-mobile" style={{ fontSize: 10, padding: "4px 10px" }} onClick={handleLogout}>
                 Sign Out
@@ -262,18 +240,18 @@ export default function App() {
         {mobileMenuOpen && (
           <div className="mobile-menu">
             <div className="label" style={{ padding: "8px 16px 4px" }}>Navigation</div>
-            {visibleTopNav.map(n => (
-              <button key={n.id}
-                className={`mobile-menu-btn${topTab === n.id ? " active" : ""}`}
-                onClick={() => handleTopTab(n.id)}>
-                <span>{n.icon}</span> {n.label}
-              </button>
-            ))}
-            <div style={{ borderTop: "1px solid var(--border)", margin: "8px 0" }} />
+            <button className="mobile-menu-btn" onClick={() => { setShowProfile(true); setMobileMenuOpen(false); }}>
+              ◌ My Profile
+            </button>
             {week && <div style={{ padding: "4px 16px 8px", fontSize: 11, color: "var(--text-muted)" }}>Week: {week}</div>}
-            {user.role === "admin" && (
-              <button className="mobile-menu-btn" onClick={() => { handleTopTab("users"); setMobileMenuOpen(false); }}>
+            {perms.admin && (
+              <button className="mobile-menu-btn" onClick={() => { handleTopTab("users"); setUsersPanel("users"); setMobileMenuOpen(false); }}>
                 ◇ User Management
+              </button>
+            )}
+            {isApprover && (
+              <button className="mobile-menu-btn" onClick={() => { handleTopTab("users"); setUsersPanel("verification"); setMobileMenuOpen(false); }}>
+                ◆ Sign-in Verification
               </button>
             )}
             <button className="mobile-menu-btn" onClick={() => { handleLogout(); setMobileMenuOpen(false); }}>
@@ -285,7 +263,7 @@ export default function App() {
         <>
             {/* Top nav */}
             <nav className="nav">
-              {visibleTopNav.map(n => (
+              {desktopNav.map(n => (
                 <button key={n.id}
                   className={`nav-btn${topTab === n.id ? " active" : ""}`}
                   onClick={() => handleTopTab(n.id)}>
@@ -311,7 +289,7 @@ export default function App() {
               </div>
             )}
 
-            {prayerReminder && !(topTab === "bishopric" && subTab === "prayer-list") && (
+            {prayerReminder && topTab === "bishopric" && subTab !== "prayer-list" && (
               <div style={{
                 display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap",
                 padding: "8px 32px", background: "var(--gold-glow)", borderBottom: "1px solid var(--gold-dim)",
@@ -330,6 +308,13 @@ export default function App() {
             )}
 
             <main className="main">
+              {topTab === "home" && (
+                <HomeWorkspace api={API} user={user} onOpen={openFromHome}
+                  callingsOverdue={callingsOverdue} prayerReminder={prayerReminder} />
+              )}
+              {topTab === "wardcouncil" && !perms.wardCouncil && <Restricted area="Ward Council" />}
+              {topTab === "bishopric" && !perms.bishopric && <Restricted area="Bishopric" />}
+              {sectionAllowed && <>
               {/* Ward Council subtabs */}
               {topTab === "wardcouncil" && subTab === "pulse" && <PulseManager api={API} week={week} />}
               {topTab === "wardcouncil" && subTab === "agenda" && <AgendaBuilder api={API} week={week} />}
@@ -395,7 +380,7 @@ export default function App() {
               )}
 
               {/* Mission Plan */}
-              {topTab === "mission" && <MissionPlan api={API} />}
+              {topTab === "wardcouncil" && subTab === "mission" && <MissionPlan api={API} />}
 
               {/* Bishopric subtabs */}
               {topTab === "bishopric" && subTab === "bishopric-agenda" && <BishopricAgendaBuilder api={API} week={week} />}
@@ -462,21 +447,32 @@ export default function App() {
                 </div>
               )}
 
-              {/* Ward Calendar */}
+              {/* Calendar */}
               {topTab === "calendar" && <WardCalendar api={API} />}
 
-              {/* Users tab — admin only */}
-              {topTab === "users" && user.role === "admin" && (
+              {/* Users tab — admins and verification approvers */}
+              {topTab === "users" && showUsersTab && (
                 <div className="scroll" style={{ flex: 1, padding: 0 }}>
-                  <UserManager api={API} currentUser={user} />
+                  <div className="subnav" style={{ position: "sticky", top: 0, zIndex: 2 }}>
+                    {perms.admin && (
+                      <button className={`subnav-btn${usersPanel === "users" ? " active" : ""}`} onClick={() => setUsersPanel("users")}>Users</button>
+                    )}
+                    {isApprover && (
+                      <button className={`subnav-btn${usersPanel === "verification" ? " active" : ""}`} onClick={() => setUsersPanel("verification")}>Sign-in Verification</button>
+                    )}
+                  </div>
+                  {usersPanel === "verification" && isApprover
+                    ? <VerificationRequests api={API} />
+                    : perms.admin && <UserManager api={API} currentUser={user} />}
                 </div>
               )}
+              </>}
             </main>
           </>
 
         {/* Bottom nav — mobile only */}
         <nav className="bottom-nav">
-            {visibleTopNav.map(n => (
+            {TOP_NAV.map(n => (
               <button key={n.id}
                 className={`bottom-nav-btn${topTab === n.id ? " active" : ""}`}
                 onClick={() => handleTopTab(n.id)}>
@@ -523,7 +519,41 @@ function getStyles(lm) {
 
     html, body, #root { height: 100%; background: var(--bg); color: var(--text); font-family: var(--font-mono); font-size: 13px; line-height: 1.6; -webkit-font-smoothing: antialiased; }
 
-    .app { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+    .app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; }
+
+    /* Sign-in */
+    .login-wrap { min-height: 100vh; min-height: 100dvh; display: flex; align-items: center; justify-content: center; background: var(--bg); padding: 16px; overflow-y: auto; }
+    .login-card { width: 100%; max-width: 400px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; box-shadow: 0 20px 60px rgba(0,0,0,0.5); }
+
+    /* Home workspace */
+    .home-page { flex: 1; padding: 28px 32px 40px; max-width: 760px; width: 100%; margin: 0 auto; }
+    .eyebrow { font-size: 9px; font-weight: 600; letter-spacing: 0.18em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 6px; }
+    .welcome { padding: 4px 2px 18px; }
+    .welcome h1 { font-family: var(--font-display); font-weight: 500; font-size: 30px; letter-spacing: 0.02em; color: var(--gold); line-height: 1.15; }
+    .welcome-sub { color: var(--text-dim); font-size: 12px; margin-top: 6px; line-height: 1.6; }
+    .home-section { margin-top: 20px; }
+    .section-heading { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 12px; }
+    .section-heading h2 { font-family: var(--font-display); font-weight: 500; font-size: 19px; color: var(--text); letter-spacing: 0.03em; }
+    .quick-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .quick-card { position: relative; min-height: 112px; text-align: left; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); display: flex; flex-direction: column; align-items: flex-start; cursor: pointer; font-family: var(--font-mono); transition: border-color 0.15s; }
+    .quick-card:hover { border-color: var(--gold-dim); }
+    .quick-card.locked { opacity: 0.55; }
+    .quick-icon { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; background: var(--gold-glow); color: var(--gold); margin-bottom: 10px; font-size: 15px; }
+    .quick-card strong { font-size: 12px; font-weight: 500; letter-spacing: 0.04em; }
+    .quick-card small { color: var(--text-muted); font-size: 10px; margin-top: 4px; line-height: 1.4; padding-right: 14px; }
+    .card-arrow { position: absolute; right: 12px; bottom: 12px; color: var(--text-muted); }
+    .text-button { border: 0; background: transparent; color: var(--gold); font-size: 10px; letter-spacing: 0.08em; padding: 5px 0; cursor: pointer; font-family: var(--font-mono); }
+    .notice-row { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; padding: 11px 14px; margin-bottom: 8px; border: 1px solid var(--gold-dim); border-radius: 10px; background: var(--gold-glow); color: var(--text); font-family: var(--font-mono); font-size: 12px; cursor: pointer; }
+    .notice-row span { color: var(--gold); }
+    .event-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 4px; border: 0; border-bottom: 1px solid var(--border); background: none; text-align: left; cursor: pointer; color: var(--text); font-family: var(--font-mono); }
+    .date-tile { flex: 0 0 44px; height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; border-radius: 9px; background: var(--surface2); border: 1px solid var(--border); border-left-width: 3px; color: var(--text-dim); }
+    .date-tile span { font-size: 7px; font-weight: 600; letter-spacing: 0.1em; }
+    .date-tile strong { font-size: 17px; line-height: 19px; color: var(--text); font-weight: 500; }
+    .event-copy { min-width: 0; display: flex; flex-direction: column; gap: 3px; flex: 1; }
+    .event-copy strong { font-size: 12px; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .event-copy span { font-size: 10px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .event-chevron { color: var(--text-muted); font-size: 20px; }
+    .header-user-title { font-family: var(--font-display); font-size: 14px; color: var(--header-subtitle); letter-spacing: 0.05em; }
 
     .header { display: flex; align-items: center; justify-content: space-between; padding: 0 32px; height: 60px; border-bottom: 1px solid var(--border); background: var(--header-bg); flex-shrink: 0; position: relative; }
     .header::after { content: ''; position: absolute; bottom: 0; left: 0; right: 0; height: 1px; background: linear-gradient(90deg, transparent, var(--gold-dim), transparent); }
@@ -645,15 +675,27 @@ function getStyles(lm) {
       .onenote-banner { flex-wrap: wrap; padding: 8px 12px !important; gap: 8px !important; }
       .onenote-banner input { max-width: 100% !important; }
 
-      /* Main content gets bottom padding for bottom nav */
-      .main { padding-bottom: 60px; }
+      /* Fixed header and bottom nav; only the middle area scrolls. The nav
+         is part of the column layout (not floating), so nothing hides under it. */
+      .header { position: sticky; top: 0; z-index: 150; padding-top: env(safe-area-inset-top); height: calc(52px + env(safe-area-inset-top)); }
+      .header-user-title { font-size: 12px; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .main { padding-bottom: 0; overscroll-behavior: contain; }
+      .home-page { padding: 18px 16px 28px; }
+      .welcome h1 { font-size: 26px; }
+      .quick-grid { grid-template-columns: 1fr 1fr; }
+      .quick-grid > :nth-child(3) { grid-column: span 2; min-height: 80px; }
+      .calendar-toolbar { padding: 10px 12px !important; }
+      .calendar-toolbar span[style*="min-width"] { min-width: 0 !important; font-size: 16px !important; }
+      .calendar-toolbar select { max-width: none !important; flex: 1 1 100% !important; }
+      .calendar-toolbar .calendar-access-note { flex: 1; text-align: right; }
 
       /* Bottom nav */
       .bottom-nav {
         display: flex !important;
-        position: fixed; bottom: 0; left: 0; right: 0; z-index: 100;
+        position: relative; z-index: 100; flex-shrink: 0;
         background: var(--nav-bg); border-top: 1px solid var(--border);
-        height: 60px;
+        height: calc(62px + env(safe-area-inset-bottom));
+        padding-bottom: env(safe-area-inset-bottom);
       }
       .bottom-nav-btn {
         flex: 1; display: flex; flex-direction: column;
@@ -663,8 +705,8 @@ function getStyles(lm) {
         font-family: var(--font-mono); transition: color 0.15s;
       }
       .bottom-nav-btn.active { color: var(--nav-text-active); }
-      .bottom-nav-icon { font-size: 16px; line-height: 1; }
-      .bottom-nav-label { font-size: 9px; letter-spacing: 0.08em; text-transform: uppercase; }
+      .bottom-nav-icon { font-size: 18px; line-height: 1; }
+      .bottom-nav-label { font-size: 9px; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; }
 
       /* Two/three col grids collapse */
       .two-col, .three-col { grid-template-columns: 1fr !important; }

@@ -1,5 +1,17 @@
 # Ward Council Dashboard
 
+> **Security & sign-in:** see [SECURITY.md](SECURITY.md) for how sign-in, sessions,
+> permissions, verification codes and the audit log work, and which environment
+> variables to set. Run the security tests with `npm test`.
+>
+> **Rollback checkpoint (2026-12-06):** the last version before the mobile
+> workspace + security changes is commit `6755a1f`. To go back: on GitHub open
+> the pull request that brought these changes in and press **Revert**, then merge
+> the revert PR (Railway redeploys from `main`). Faster: in Railway, open the
+> service's Deployments and **Redeploy** the deployment from before 2026-12-06.
+> Ward data is not affected. Anyone whose password was upgraded or set after
+> the update will be asked by the old version to create a password again.
+
 A full-stack AI-powered tool for the Executive Secretary of a Ward Council (The Church of Jesus Christ of Latter-day Saints).
 
 ## What It Does

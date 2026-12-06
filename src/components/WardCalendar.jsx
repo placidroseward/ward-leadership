@@ -30,7 +30,7 @@ function eventStartDate(ev) {
   return isNaN(d.getTime()) ? null : d;
 }
 
-function EventModal({ event, onSave, onDelete, onClose }) {
+function EventModal({ event, calendars, onSave, onDelete, onClose }) {
   const isNew = !event.id;
   const [form, setForm] = useState({
     title: event.title || event.summary || "",
@@ -39,6 +39,7 @@ function EventModal({ event, onSave, onDelete, onClose }) {
     location: event.location || "",
     description: event.description || "",
     color: event.color || EVENT_COLORS[0],
+    calendarKey: event.calendarKey || (calendars.find(c => c.key === "ward") || calendars[0])?.key || "ward",
   });
   const [saving, setSaving] = useState(false);
 
@@ -72,6 +73,18 @@ function EventModal({ event, onSave, onDelete, onClose }) {
           <button className="btn btn-ghost" style={{ padding: "4px 10px" }} onClick={onClose}>✕</button>
         </div>
         <div style={{ padding: 24 }}>
+          {calendars.length > 1 && (
+            <div className="field">
+              <label className="label">Calendar</label>
+              {isNew ? (
+                <select className="input" value={form.calendarKey} onChange={e => f("calendarKey", e.target.value)}>
+                  {calendars.map(c => <option key={c.key} value={c.key}>{c.name}</option>)}
+                </select>
+              ) : (
+                <div style={{ fontSize: 12, color: "var(--text-dim)" }}>{(calendars.find(c => c.key === form.calendarKey) || {}).name || "Calendar"}</div>
+              )}
+            </div>
+          )}
           <div className="field">
             <label className="label">Title *</label>
             <input className="input" value={form.title} onChange={e => f("title", e.target.value)} placeholder="Event title" autoFocus />
@@ -191,8 +204,48 @@ function CalendarDay({ day, events, isToday, isCurrentMonth, onDayClick, onEvent
   );
 }
 
+const calQuery = (key) => `?calendar=${encodeURIComponent(key || "ward")}`;
+
+function UpcomingList({ events, calendars, onEventClick }) {
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
+  const upcoming = events
+    .map(ev => ({ ev, d: eventStartDate(ev) }))
+    .filter(x => x.d && x.d >= now)
+    .sort((a, b) => a.d - b.d)
+    .slice(0, 60);
+  if (upcoming.length === 0) {
+    return <div className="empty-state"><span className="empty-state-text">No upcoming events</span></div>;
+  }
+  return (
+    <div style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
+      {upcoming.map(({ ev, d }) => (
+        <button key={`${ev.calendarKey}:${ev.id}`} className="event-row" onClick={() => onEventClick(ev)}>
+          <div className="date-tile" style={{ borderColor: ev.color || "var(--gold-dim)" }}>
+            <span>{DAYS[d.getDay()].toUpperCase()}</span>
+            <strong>{String(d.getDate()).padStart(2, "0")}</strong>
+            <span>{MONTHS[d.getMonth()].slice(0, 3).toUpperCase()}</span>
+          </div>
+          <div className="event-copy">
+            <strong>{ev.title || ev.summary}</strong>
+            <span>
+              {typeof ev.start === "string" && ev.start.includes("T") ? d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "All day"}
+              {ev.location ? ` · ${ev.location}` : ""}
+            </span>
+            {calendars.length > 1 && <span style={{ color: ev.color || "var(--text-muted)" }}>{ev.calendarName}</span>}
+          </div>
+          <span className="event-chevron">›</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export default function WardCalendar({ api }) {
   const [events, setEvents] = useState([]);
+  const [calendars, setCalendars] = useState([]);
+  const [selectedCal, setSelectedCal] = useState("");
+  const [view, setView] = useState(() => (typeof window !== "undefined" && window.innerWidth <= 768 ? "list" : "month"));
   const [viewDate, setViewDate] = useState(new Date());
   const [modalEvent, setModalEvent] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -203,19 +256,27 @@ export default function WardCalendar({ api }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${api}/api/calendar/events`);
+      const [listRes, res] = await Promise.all([
+        fetch(`${api}/api/calendar/list`),
+        fetch(`${api}/api/calendar/events${selectedCal ? `?calendars=${encodeURIComponent(selectedCal)}` : ""}`),
+      ]);
+      const list = await listRes.json();
+      setCalendars(Array.isArray(list) ? list : []);
       const data = await res.json();
       setEvents(Array.isArray(data) ? data : (data.events || []));
+      if (data && data.error) showToast(data.error);
     } catch (e) { setEvents([]); }
     setLoading(false);
-  }, [api]);
+  }, [api, selectedCal]);
 
   useEffect(() => { load(); }, [load]);
 
   const saveEvent = async (form) => {
     try {
       const method = modalEvent?.id ? "PUT" : "POST";
-      const url = modalEvent?.id ? `${api}/api/calendar/events/${modalEvent.id}` : `${api}/api/calendar/events`;
+      const url = modalEvent?.id
+        ? `${api}/api/calendar/events/${encodeURIComponent(modalEvent.id)}${calQuery(modalEvent.calendarKey)}`
+        : `${api}/api/calendar/events`;
       const res = await fetch(url, {
         method,
         headers: { "Content-Type": "application/json" },
@@ -231,11 +292,13 @@ export default function WardCalendar({ api }) {
 
   const deleteEvent = async (id) => {
     try {
-      await fetch(`${api}/api/calendar/events/${id}`, { method: "DELETE" });
+      const res = await fetch(`${api}/api/calendar/events/${encodeURIComponent(id)}${calQuery(modalEvent?.calendarKey)}`, { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (data.error) throw new Error(data.error);
       showToast("Event deleted");
       setModalEvent(null);
       load();
-    } catch (e) { showToast("Error deleting event"); }
+    } catch (e) { showToast("Error deleting event: " + e.message); }
   };
 
   // Drag-and-drop: move event to a new day, preserving the time
@@ -268,7 +331,7 @@ export default function WardCalendar({ api }) {
     };
 
     try {
-      const res = await fetch(`${api}/api/calendar/events/${eventId}`, {
+      const res = await fetch(`${api}/api/calendar/events/${encodeURIComponent(eventId)}${calQuery(ev.calendarKey)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
@@ -307,7 +370,7 @@ export default function WardCalendar({ api }) {
   const handleDayClick = (day) => {
     const pad = n => String(n).padStart(2, "0");
     const dateStr = `${day.getFullYear()}-${pad(day.getMonth()+1)}-${pad(day.getDate())}T09:00`;
-    setModalEvent({ start: dateStr, end: "", title: "", location: "", description: "", color: EVENT_COLORS[0] });
+    setModalEvent({ start: dateStr, end: "", title: "", location: "", description: "", color: EVENT_COLORS[0], calendarKey: selectedCal || undefined });
   };
 
   const handleEventClick = (ev) => {
@@ -320,6 +383,7 @@ export default function WardCalendar({ api }) {
       location: ev.location || "",
       description: ev.description || "",
       color: ev.color || EVENT_COLORS[0],
+      calendarKey: ev.calendarKey || "ward",
     });
   };
 
@@ -329,6 +393,7 @@ export default function WardCalendar({ api }) {
       {modalEvent !== null && (
         <EventModal
           event={modalEvent}
+          calendars={calendars}
           onSave={saveEvent}
           onDelete={deleteEvent}
           onClose={() => setModalEvent(null)}
@@ -336,12 +401,26 @@ export default function WardCalendar({ api }) {
       )}
 
       {/* Calendar header */}
-      <div style={{
+      <div className="calendar-toolbar" style={{
         padding: "12px 24px", borderBottom: "1px solid var(--border)",
-        display: "flex", alignItems: "center", justifyContent: "space-between",
+        display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap",
         background: "var(--surface)", flexShrink: 0,
       }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", width: "100%" }}>
+          <label className="label" htmlFor="calendar-filter" style={{ margin: 0 }}>Show</label>
+          <select id="calendar-filter" className="input" style={{ maxWidth: 320, flex: 1 }} value={selectedCal} onChange={e => setSelectedCal(e.target.value)}>
+            <option value="">All available calendars</option>
+            {calendars.map(c => <option key={c.key} value={c.key}>{c.name}</option>)}
+          </select>
+          <div style={{ display: "flex", gap: 4 }}>
+            <button className={`btn ${view === "list" ? "btn-gold" : "btn-outline"}`} style={{ fontSize: 10, padding: "5px 10px" }} onClick={() => setView("list")}>List</button>
+            <button className={`btn ${view === "month" ? "btn-gold" : "btn-outline"}`} style={{ fontSize: 10, padding: "5px 10px" }} onClick={() => setView("month")}>Month</button>
+          </div>
+          <span className="calendar-access-note" style={{ fontSize: 10, color: "var(--text-muted)" }}>
+            You can see {calendars.length} {calendars.length === 1 ? "calendar" : "calendars"}.
+          </span>
+        </div>
+        <div style={{ display: view === "month" ? "flex" : "none", alignItems: "center", gap: 12 }}>
           <button className="btn btn-ghost" onClick={() => setViewDate(new Date(year, month - 1, 1))}>‹</button>
           <span style={{ fontFamily: "var(--font-display)", fontSize: 20, color: "var(--text)", minWidth: 200, textAlign: "center" }}>
             {MONTHS[month]} {year}
@@ -349,11 +428,22 @@ export default function WardCalendar({ api }) {
           <button className="btn btn-ghost" onClick={() => setViewDate(new Date(year, month + 1, 1))}>›</button>
           <button className="btn btn-outline" style={{ fontSize: 10 }} onClick={() => setViewDate(new Date())}>Today</button>
         </div>
-        <button className="btn btn-gold" onClick={() => setModalEvent({ start: "", end: "", title: "", location: "", description: "", color: EVENT_COLORS[0] })}>
+        <button className="btn btn-gold" onClick={() => setModalEvent({ start: "", end: "", title: "", location: "", description: "", color: EVENT_COLORS[0], calendarKey: selectedCal || undefined })}>
           + New Event
         </button>
       </div>
 
+      {view === "list" ? (
+        loading ? (
+          <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <span className="spinner" style={{ width: 20, height: 20 }} />
+          </div>
+        ) : (
+          <div className="scroll" style={{ flex: 1, overflow: "auto" }}>
+            <UpcomingList events={events} calendars={calendars} onEventClick={handleEventClick} />
+          </div>
+        )
+      ) : (<>
       {/* Day headers */}
       <div style={{
         display: "grid", gridTemplateColumns: "repeat(7, 1fr)",
@@ -390,6 +480,7 @@ export default function WardCalendar({ api }) {
           </div>
         </div>
       )}
+      </>)}
     </div>
   );
 }
