@@ -1284,6 +1284,25 @@ app.post("/api/bishopric/inbox/:id/route", async (req, res) => {
   res.json({ ok: true, summary });
 });
 
+// ─── SACRAMENT PROGRAM SHEET ──────────────────────────────────────────────────
+// The program schedule lives in a published Google Sheet (CSV). The browser
+// can't fetch it directly (CSP connect-src 'self'), so the server fetches it
+// and passes it through. Bishopric-only via the /api/sacrament gate.
+const SACRAMENT_SHEET_CSV_URL = process.env.SACRAMENT_SHEET_CSV_URL ||
+  "https://docs.google.com/spreadsheets/d/e/2PACX-1vQdl23Rb1bXooszhKH3On8dHLgfG4Oqpz5V0my6ip4NupYOZr_SuEo8kGXBY-waCDPhMiZE__jw-ZfU/pub?gid=201628214&single=true&output=csv";
+
+app.get("/api/sacrament/sheet", async (req, res) => {
+  try {
+    const url = SACRAMENT_SHEET_CSV_URL + (SACRAMENT_SHEET_CSV_URL.includes("?") ? "&" : "?") + "cachebust=" + Date.now();
+    const r = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(15000) });
+    if (!r.ok) return res.status(502).json({ error: `Spreadsheet returned ${r.status}` });
+    res.type("text/csv").send(await r.text());
+  } catch (err) {
+    console.error("[SACRAMENT] Sheet fetch failed:", err.message);
+    res.status(502).json({ error: "Could not reach the spreadsheet" });
+  }
+});
+
 // ─── SACRAMENT PROGRAM EDITS API ──────────────────────────────────────────────
 // Returns GroupMe-sourced edits for a given Sunday (YYYY-MM-DD)
 app.get("/api/sacrament/edits/:sundayKey", (req, res) => {
