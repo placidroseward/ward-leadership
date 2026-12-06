@@ -22,9 +22,9 @@ function getState() {
 }
 function setState(patch) { getState(); return update(STATE, "main", patch); }
 
+// The signed-in user comes from the server session (never a client header).
 function userFrom(req) {
-  const id = req.headers["x-user-id"];
-  return id ? getAll("users").find(u => u.id === id) : null;
+  return req.user || null;
 }
 const canSee = (u) => !!u && (u.role === "admin" || BISHOPRIC_TAB_ORGS.has(u.orgKey));
 function requireBishopricTab(req, res, next) {

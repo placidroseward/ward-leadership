@@ -1,9 +1,10 @@
-import { readFileSync, writeFileSync, existsSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, renameSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DB_PATH = join(__dirname, "../../data/db.json");
+// DB_FILE lets tests (and alternative deployments) point at another file.
+export const DB_PATH = process.env.DB_FILE || join(__dirname, "../../data/db.json");
 
 const DEFAULT_DB = {
   pulseResponses: [],   // { id, memberId, memberName, org, week, q1, q2, q3, raw, receivedAt }
@@ -22,7 +23,11 @@ function readDB() {
 }
 
 function writeDB(data) {
-  writeFileSync(DB_PATH, JSON.stringify(data, null, 2));
+  // Write to a temp file then rename, so a crash mid-write can't leave a
+  // half-written (unparseable) database behind.
+  const tmp = `${DB_PATH}.tmp`;
+  writeFileSync(tmp, JSON.stringify(data, null, 2));
+  renameSync(tmp, DB_PATH);
 }
 
 export function getAll(collection) {

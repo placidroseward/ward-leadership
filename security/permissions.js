@@ -1,0 +1,100 @@
+// Role and permission rules, enforced on the server. The browser hides tabs
+// for convenience only; every API route checks these functions itself.
+
+export const BISHOPRIC_ORGS = new Set(["bishopric", "exec_secretary", "ward_clerk"]);
+export const COUNCIL_ORGS = new Set([
+  "bishopric", "exec_secretary", "ward_clerk", "relief_society", "elders_quorum",
+  "young_women", "primary", "sunday_school", "ward_mission",
+]);
+
+export const isAdmin = (u) => !!u && u.role === "admin";
+export const canSeeBishopric = (u) => !!u && (isAdmin(u) || BISHOPRIC_ORGS.has(u.orgKey));
+export const canSeeWardCouncil = (u) => !!u && (isAdmin(u) || COUNCIL_ORGS.has(u.orgKey));
+
+// Who may issue a manual (Executive Secretary) verification approval. Never a
+// hard-coded person: an admin who holds the Executive Secretary org, or an
+// admin another admin has explicitly marked as a verification approver.
+export const canApproveVerification = (u) =>
+  isAdmin(u) && (u.orgKey === "exec_secretary" || u.canApproveVerification === true);
+
+// ─── Position (derived from the calling text + org) ─────────────────────────
+// Returns one of: bishop, first_counselor, second_counselor, counselor,
+// executive_secretary, ward_clerk, auxiliary_president, member.
+export function positionOf(u) {
+  if (!u) return "member";
+  const c = String(u.calling || "").toLowerCase().replace(/\s+/g, " ").trim();
+  if (u.orgKey === "exec_secretary" || /executive secretary/.test(c)) return "executive_secretary";
+  if (u.orgKey === "ward_clerk" || /\bclerk\b/.test(c)) return "ward_clerk";
+  const inBishopric = u.orgKey === "bishopric" || /bishop/.test(c);
+  if (inBishopric && /\b(first|1st) counselor\b/.test(c)) return "first_counselor";
+  if (inBishopric && /\b(second|2nd) counselor\b/.test(c)) return "second_counselor";
+  if (/^bishop\b/.test(c) && !/counselor/.test(c)) return "bishop";
+  if (u.orgKey === "bishopric") return "counselor";
+  if (/\bpresident\b/.test(c) && !/counselor|secretary/.test(c)) return "auxiliary_president";
+  return "member";
+}
+
+function genderWord(u) {
+  const g = String(u?.gender || "").toLowerCase();
+  if (g === "sister" || g === "f" || g === "female") return "Sister";
+  if (g === "brother" || g === "m" || g === "male") return "Brother";
+  return null;
+}
+
+// Background-generated title: "Bishop Smith", "Brother Jones", "President Lee".
+export function titleFor(u) {
+  if (!u) return "";
+  const last = String(u.lastName || "").trim();
+  const full = [u.firstName, u.lastName].filter(Boolean).join(" ").trim() || u.email || "";
+  if (!last) return full;
+  const pos = positionOf(u);
+  if (pos === "bishop") return `Bishop ${last}`;
+  if (pos === "auxiliary_president") return `President ${last}`;
+  const g = genderWord(u);
+  return g ? `${g} ${last}` : full;
+}
+
+// ─── Calendars ───────────────────────────────────────────────────────────────
+// Each calendar maps to a Google Calendar id from the environment. The ward
+// calendar keeps using the original GOOGLE_CALENDAR_ID.
+export const CALENDARS = [
+  { key: "bishop_appointments", name: "Bishop Appointment Schedule", env: "GOOGLE_CALENDAR_ID_BISHOP_APPOINTMENTS", color: "#B5838D" },
+  { key: "counselor", name: "Placid Rose Counselor Calendar", env: "GOOGLE_CALENDAR_ID_COUNSELOR", color: "#6B9E9E" },
+  { key: "ward", name: "Placid Rose Ward Calendar", env: "GOOGLE_CALENDAR_ID", color: "#C9A84C" },
+];
+
+// Calendar visibility matrix (by position). Anyone not listed sees the ward
+// calendar only.
+export const CALENDAR_ACCESS = {
+  bishop: ["bishop_appointments", "counselor", "ward"],
+  executive_secretary: ["bishop_appointments", "counselor", "ward"],
+  first_counselor: ["counselor", "ward"],
+  second_counselor: ["counselor", "ward"],
+  counselor: ["counselor", "ward"],
+  ward_clerk: ["ward"],
+};
+
+export function calendarKeysFor(u) {
+  if (!u) return [];
+  return CALENDAR_ACCESS[positionOf(u)] || ["ward"];
+}
+export const canUseCalendar = (u, key) => calendarKeysFor(u).includes(key);
+
+// Public profile shape sent to the browser (never the password hash).
+export function publicUser(u) {
+  if (!u) return null;
+  const { passwordHash, argon2Hash, passwordAlgo, passwordUpdatedAt, failedLogins, lockedUntil, ...rest } = u;
+  return {
+    ...rest,
+    hasPassword: !!(argon2Hash || passwordHash),
+    title: titleFor(u),
+    position: positionOf(u),
+    permissions: {
+      admin: isAdmin(u),
+      bishopric: canSeeBishopric(u),
+      wardCouncil: canSeeWardCouncil(u),
+      approveVerification: canApproveVerification(u),
+      calendars: calendarKeysFor(u),
+    },
+  };
+}
