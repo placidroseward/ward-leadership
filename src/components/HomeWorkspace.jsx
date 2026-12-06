@@ -1,28 +1,24 @@
 import { useEffect, useState } from "react";
+import { upcomingEvents } from "../lib/upcoming.js";
 
 const DAYS = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
 const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-
-function startOf(ev) {
-  const raw = typeof ev.start === "object" ? (ev.start?.dateTime || ev.start?.date) : ev.start;
-  const d = raw ? new Date(raw) : null;
-  return d && !isNaN(d) ? d : null;
-}
 
 // Home: a compact "at a glance" view. Everything shown here comes from the
 // same server APIs as the full pages, so it only shows what this person may see.
 export default function HomeWorkspace({ api, user, onOpen, callingsOverdue, prayerReminder }) {
   const [events, setEvents] = useState(null);
   const [calendarCount, setCalendarCount] = useState(null);
+  const [unavailable, setUnavailable] = useState([]);
   const [pendingApprovals, setPendingApprovals] = useState(0);
   const perms = user.permissions || {};
 
   useEffect(() => {
     fetch(`${api}/api/calendar/list`).then(r => r.json()).then(l => setCalendarCount(Array.isArray(l) ? l.length : 0)).catch(() => {});
-    fetch(`${api}/api/calendar/events`).then(r => r.json()).then(d => {
+    fetch(`${api}/api/calendar/events?withStatus=1`).then(r => r.json()).then(d => {
       const list = Array.isArray(d) ? d : (d.events || []);
-      const today = new Date(); today.setHours(0, 0, 0, 0);
-      setEvents(list.map(e => ({ e, d: startOf(e) })).filter(x => x.d && x.d >= today).sort((a, b) => a.d - b.d).slice(0, 4));
+      setUnavailable(Array.isArray(d?.unavailable) ? d.unavailable : []);
+      setEvents(upcomingEvents(list));
     }).catch(() => setEvents([]));
     if (perms.approveVerification) {
       fetch(`${api}/api/verification/requests`).then(r => r.json())
@@ -84,6 +80,9 @@ export default function HomeWorkspace({ api, user, onOpen, callingsOverdue, pray
           <div><p className="eyebrow">Up next</p><h2>Upcoming schedule</h2></div>
           <button className="text-button" onClick={() => onOpen("calendar")}>View calendar →</button>
         </div>
+        {unavailable.length > 0 && (
+          <div className="welcome-sub">Couldn't load {unavailable.map(c => c.name).join(", ")}, so some items may be missing.</div>
+        )}
         {events === null ? <span className="spinner" /> : events.length === 0 ? (
           <div className="welcome-sub">Nothing on your calendars yet.</div>
         ) : events.map(({ e, d }) => (
