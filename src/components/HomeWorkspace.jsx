@@ -81,7 +81,18 @@ export default function HomeWorkspace({ api, user, onOpen, callingsOverdue, pray
           <button className="text-button" onClick={() => onOpen("calendar")}>View calendar →</button>
         </div>
         {unavailable.length > 0 && (
-          <div className="welcome-sub">Couldn't load {unavailable.map(c => c.name).join(", ")}, so some items may be missing.</div>
+          <div className="welcome-sub">
+            Couldn't load {unavailable.map(c => c.name).join(", ")}, so some items may be missing.
+            {unavailable.filter(c => c.problem).map(c => (
+              <div key={c.key} style={{ marginTop: 6 }}><strong>{c.name}:</strong> {c.problem}</div>
+            ))}
+            {unavailable.find(c => c.shareWith) && (
+              <div style={{ marginTop: 6 }}>
+                To fix: in Google Calendar, open each calendar's Settings and sharing, and under "Share with specific people" add{" "}
+                <code style={{ userSelect: "all" }}>{unavailable.find(c => c.shareWith).shareWith}</code> with "Make changes to events".
+              </div>
+            )}
+          </div>
         )}
         {events === null ? <span className="spinner" /> : events.length === 0 ? (
           <div className="welcome-sub">Nothing on your calendars yet.</div>

@@ -1466,7 +1466,13 @@ app.get("/api/calendar/events", async (req, res) => {
     }));
     const failed = cals.map((c, i) => ({ c, r: results[i] })).filter(x => x.r.status === "rejected");
     failed.forEach(({ c, r }) => console.error(`[CALENDAR] ${c.key} (${c.env}):`, r.reason?.code || "", r.reason?.message));
-    const unavailable = failed.map(({ c }) => ({ key: c.key, name: c.name }));
+    let serviceEmail = "";
+    try { serviceEmail = JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_KEY).client_email || ""; } catch { /* ignore */ }
+    // Admins also get the reason and the address to share the calendar with,
+    // so they can fix it from Home without digging through logs.
+    const unavailable = failed.map(({ c, r }) => isAdmin(req.user)
+      ? { key: c.key, name: c.name, problem: calendarProblem(r.reason, serviceEmail), shareWith: serviceEmail }
+      : { key: c.key, name: c.name });
     if (cals.length && failed.length === cals.length) return res.json({ error: "Couldn't load the calendar right now.", events: [], unavailable });
     const events = results.filter(r => r.status === "fulfilled").flatMap(r => r.value)
       .sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
