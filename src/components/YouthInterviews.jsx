@@ -1,0 +1,713 @@
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+const TZ = "America/Denver";
+const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const DAYS = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
+function fmtDate(iso) {
+  if (!iso) return "";
+  if (iso.includes("T")) iso = new Date(iso).toLocaleDateString("en-CA", { timeZone: TZ });
+  const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+  return `${d} ${MON[m - 1]} ${y}`;
+}
+const fmtMonth = (iso) => { if (!iso) return ""; const [y, m] = iso.split("-").map(Number); return `${MON[m - 1]} ${y}`; };
+const fmtWhen = (iso) => new Date(iso).toLocaleString("en-US", { timeZone: TZ, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const todayISO = () => new Date().toLocaleDateString("en-CA", { timeZone: TZ });
+const smsHref = (phone, body) => `sms:${String(phone || "").replace(/[^\d+]/g, "")}?&body=${encodeURIComponent(body)}`;
+const TYPE = { annual: "Annual", semi: "Semi-annual" };
+const STATUS_NAMES = { proposed: "Waiting on family", confirmed: "Confirmed", needs_attention: "Needs a new time", declined: "Declined", cancelled: "Cancelled", expired: "No answer", completed: "Held", missed: "Missed" };
+const UPDATE_NAMES = { youthEmail: "Youth email", youthPhone: "Youth phone", dadEmail: "Dad email", dadPhone: "Dad phone", momEmail: "Mom email", momPhone: "Mom phone" };
+
+const COLS = [
+  { key: "name", label: "Name" }, { key: "age", label: "Age" }, { key: "gender", label: "Gender" }, { key: "statusLabel", label: "Status" },
+  { key: "annual", label: "Annual Interview" }, { key: "semi", label: "Semi-annual Interview" },
+  { key: "templeStatus", label: "Temple Recommend" }, { key: "templeIssued", label: "TR Issued" }, { key: "templeExpires", label: "TR Expires" },
+  { key: "advancement", label: "Class Advancement" },
+  { key: "youthPhone", label: "Youth Phone" }, { key: "youthEmail", label: "Youth Email" },
+  { key: "dadName", label: "Dad Name" }, { key: "dadPhone", label: "Dad Phone" }, { key: "dadEmail", label: "Dad Email" },
+  { key: "momName", label: "Mom Name" }, { key: "momPhone", label: "Mom Phone" }, { key: "momEmail", label: "Mom Email" },
+];
+const FILTERS = [
+  { id: "all", label: "All youth" }, { id: "due", label: "Due soon" }, { id: "overdue", label: "Overdue" },
+  { id: "ym", label: "Young men" }, { id: "yw", label: "Young women" }, { id: "bishop", label: "Inactive / unbaptized" },
+  { id: "tr", label: "Recommend expiring" }, { id: "adv", label: "Ready to advance" }, { id: "updated", label: "Info updated" }, { id: "left", label: "Left program" },
+];
+
+// ─── Component ────────────────────────────────────────────────────────────────
+export default function YouthInterviews({ api, user }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [toast, setToast] = useState(null);
+  const [busy, setBusy] = useState(null);
+  const [filter, setFilter] = useState("all");
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState({ key: "name", dir: "asc" });
+  const [editing, setEditing] = useState(null);      // youth row
+  const [scheduling, setScheduling] = useState(null); // { youth, appt? }
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [importing, setImporting] = useState(null);
+  const [dirUpload, setDirUpload] = useState(null);
+  const sheetRef = useRef(null);
+  const dirRef = useRef(null);
+
+  const showToast = (m) => { setToast(m); setTimeout(() => setToast(null), 4000); };
+  const call = useCallback(async (path, opts = {}) => {
+    const res = await fetch(`${api}/api/youth-interviews${path}`, {
+      ...opts, headers: { ...(opts.body && typeof opts.body === "string" ? { "Content-Type": "application/json" } : {}), ...(opts.headers || {}) },
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { const e = new Error(body.error || `Request failed (${res.status})`); e.status = res.status; e.body = body; throw e; }
+    return body;
+  }, [api]);
+  const post = (path, body) => call(path, { method: "POST", body: JSON.stringify(body || {}) });
+  const load = useCallback(async () => { try { setData(await call("")); setError(null); } catch (e) { setError(e.message); } }, [call]);
+  useEffect(() => { load(); }, [load]);
+
+  const today = todayISO();
+  const dueHorizon = useMemo(() => {
+    const d = new Date(today + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + (data?.settings?.dueSoonDays || 30)); return d.toISOString().slice(0, 10);
+  }, [today, data?.settings?.dueSoonDays]);
+
+  const youth = data?.youth || [];
+  const isDue = (y) => !y.leftProgram && !y.next.scheduled && y.next.due <= dueHorizon;
+  const matches = useCallback((y, f) => {
+    if (f === "left") return y.leftProgram;
+    if (y.leftProgram && f !== "all") return false;
+    if (f === "due") return isDue(y);
+    if (f === "overdue") return y.next.overdue;
+    if (f === "ym") return y.gender === "M";
+    if (f === "yw") return y.gender === "F";
+    if (f === "bishop") return y.bishopOnly;
+    if (f === "tr") return ["expired", "expiring"].includes(y.temple.status);
+    if (f === "adv") return !!y.advancement.due;
+    if (f === "updated") return y.updatedFields.length > 0;
+    return true;
+  }, [dueHorizon]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const rows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const val = (y) => {
+      const k = sort.key;
+      if (k === "annual" || k === "semi") return y[k].scheduled?.start || y[k].due || y[k].last || "";
+      if (k === "templeStatus") return y.temple.status; if (k === "templeIssued") return y.temple.issued || ""; if (k === "templeExpires") return y.temple.expires || "";
+      if (k === "advancement") return y.advancement.label;
+      if (k.startsWith("dad") || k.startsWith("mom")) return (y[k.slice(0, 3)][k.slice(3).toLowerCase()] || "").toLowerCase();
+      if (k === "age") return y.age ?? -1;
+      return String(y[k] ?? "").toLowerCase();
+    };
+    return youth.filter(y => matches(y, filter) && (!q || `${y.name} ${y.fullName} ${y.dad.name} ${y.mom.name}`.toLowerCase().includes(q)))
+      .sort((a, b) => { const va = val(a), vb = val(b); if (va === vb) return a.name.localeCompare(b.name); return (va < vb ? -1 : 1) * (sort.dir === "asc" ? 1 : -1); });
+  }, [youth, filter, search, sort, matches]);
+  const counts = useMemo(() => Object.fromEntries(FILTERS.map(f => [f.id, youth.filter(y => matches(y, f.id)).length])), [youth, matches]);
+
+  const appts = data?.appointments || [];
+  const byYouth = useMemo(() => new Map(youth.map(y => [y.id, y])), [youth]);
+  const textQueue = appts.flatMap(a => (a.outbox || []).filter(t => !t.sentAt && ["proposed", "confirmed", "needs_attention", "cancelled"].includes(a.status)).map(t => ({ ...t, appt: a })));
+  const attention = appts.filter(a => a.status === "needs_attention" || (["declined", "expired"].includes(a.status) && !youth.find(y => y.id === a.memberId)?.next.scheduled));
+  const upcoming = appts.filter(a => ["proposed", "confirmed"].includes(a.status));
+  const toReview = appts.filter(a => a.status === "completed" && a.autoCompleted && Date.parse(a.start) > Date.now() - 14 * 86400000);
+  const dueList = youth.filter(isDue);
+  const updates = youth.flatMap(y => y.updates.filter(u => !u.entered).map(u => ({ ...u, youth: y })));
+
+  // ─── Actions ────────────────────────────────────────────────────────────────
+  const act = async (key, fn, ok) => {
+    setBusy(key);
+    try { await fn(); if (ok) showToast(ok); await load(); } catch (e) { showToast(e.message); }
+    setBusy(null);
+  };
+  const markText = (t, sent = true) => act(`t-${t.id}`, () => post(`/appointments/${t.appt.id}/texts/${t.id}/sent`, { sent }));
+  const proposeAll = () => act("bulk", async () => {
+    const r = await post("/propose-due", {});
+    const ok = r.results.filter(x => x.ok).length, bad = r.results.filter(x => !x.ok);
+    showToast(`Proposed ${ok} interview${ok === 1 ? "" : "s"}${bad.length ? `; ${bad.length} need attention (${bad.map(b => b.name.split(",")[0]).slice(0, 3).join(", ")}${bad.length > 3 ? "…" : ""})` : ""}. Send the texts below.`);
+  });
+
+  const onSheet = async (file) => {
+    if (!file) return;
+    setImporting({ stage: "reading" });
+    try {
+      const res = await fetch(`${api}/api/youth-interviews/import/preview`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || "Couldn't read the file");
+      setImporting({ stage: "preview", preview: body });
+    } catch (e) { setImporting({ stage: "error", error: e.message }); }
+    if (sheetRef.current) sheetRef.current.value = "";
+  };
+  const onDirectory = async (file) => {
+    if (!file) return;
+    setDirUpload({ stage: "reading" });
+    try {
+      const res = await fetch(`${api}/api/prayer-list/directory/preview`, { method: "POST", headers: { "Content-Type": "application/pdf" }, body: file });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || "Upload failed");
+      setDirUpload({ stage: "preview", preview: body });
+    } catch (e) { setDirUpload({ stage: "error", error: e.message }); }
+    if (dirRef.current) dirRef.current.value = "";
+  };
+  const commitDirectory = () => act("dir", async () => {
+    const p = dirUpload.preview;
+    const res = await fetch(`${api}/api/prayer-list/directory/commit`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ records: p.records, refreshContacts: true, reportDate: p.reportDate }) });
+    const b = await res.json(); if (!res.ok) throw new Error(b.error || "Save failed");
+    setDirUpload(null);
+  }, "Directory saved");
+
+  if (error) return <div className="panel"><div className="panel-body" style={{ color: "var(--danger)" }}>{error}</div></div>;
+  if (!data) return <div className="panel"><div className="panel-body"><span className="spinner" /> Loading…</div></div>;
+
+  const setup = [];
+  if (!data.email.configured) setup.push("Email isn't set up (GMAIL_* variables), so invites can only go by text.");
+  if (!data.interviewers.some(u => u.position === "bishop")) setup.push("No one in Users has the calling \"Bishop\" — set it so annual interviews have someone to go to.");
+  if (!data.interviewers.some(u => u.position !== "bishop")) setup.push("No counselors in Users (calling \"First Counselor\" / \"Second Counselor\").");
+  data.interviewers.filter(u => !u.hasEmail).forEach(u => setup.push(`${u.title} has no email in Users, so they won't get calendar invites.`));
+  if (!data.calendars.bishop) setup.push("The Bishop Appointment calendar isn't connected (GOOGLE_CALENDAR_ID_BISHOP_APPOINTMENTS).");
+  if (!data.calendars.counselor) setup.push("The Counselor calendar isn't connected (GOOGLE_CALENDAR_ID_COUNSELOR).");
+
+  return (
+    <div className="scroll youth-iv">
+      <input ref={sheetRef} type="file" accept=".xlsx" hidden onChange={e => onSheet(e.target.files?.[0])} />
+      <input ref={dirRef} type="file" accept="application/pdf" hidden onChange={e => onDirectory(e.target.files?.[0])} />
+
+      <div className="yi-top">
+        <div className="yi-meta">
+          {youth.length} youth · Directory {data.directory.lastUploadAt ? `uploaded ${fmtDate(data.directory.lastUploadAt)}` : "not uploaded yet"}
+        </div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          <button className="btn btn-ghost" onClick={() => dirRef.current?.click()}>⇪ Directory PDF</button>
+          <button className="btn btn-ghost" onClick={() => sheetRef.current?.click()}>⇪ Import spreadsheet</button>
+          <button className="btn btn-ghost" onClick={() => setSettingsOpen(true)}>⚙ Settings</button>
+        </div>
+      </div>
+
+      {setup.length > 0 && <div className="yi-banner">{setup.map((s, i) => <div key={i}>• {s}</div>)}</div>}
+
+      {!youth.length && (
+        <div className="panel"><div className="panel-body empty-state">
+          <span className="empty-state-icon">✦</span>
+          <div className="empty-state-text" style={{ marginBottom: 16 }}>No youth yet. Upload the church Member List PDF (the weekly directory), then import your youth spreadsheet to bring over interview dates, recommends and parents.</div>
+          <button className="btn btn-gold" onClick={() => dirRef.current?.click()}>⇪ Upload directory PDF</button>
+        </div></div>
+      )}
+
+      {/* Texts to send */}
+      {textQueue.length > 0 && (
+        <div className="panel yi-panel yi-texts">
+          <div className="panel-header"><div className="panel-title">Texts to send <span className="badge yi-badge">{textQueue.length}</span></div></div>
+          <div className="panel-body">
+            <div className="yi-help">Tap <b>Text</b> on your phone — it opens Messages with the note filled in, sent from your own number (no texting service needed). It's checked off when you tap it.</div>
+            {textQueue.map(t => (
+              <div key={t.id} className="yi-line">
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div><b>{t.name}</b> <span className="yi-muted">· {t.key === "youth" ? "youth" : t.key} · {t.kind === "invite" ? "invite" : t.kind === "confirm" ? "confirmation" : "cancellation"}{t.emailed ? " · also emailed" : ""}</span></div>
+                  <div className="yi-muted yi-clip">{t.body}</div>
+                </div>
+                <a className="btn btn-gold" href={smsHref(t.phone, t.body)} onClick={() => setTimeout(() => markText(t), 400)}>Text</a>
+                <button className="btn btn-ghost" onClick={() => { navigator.clipboard?.writeText(t.body); showToast("Copied"); }}>Copy</button>
+                <button className="btn btn-ghost" disabled={busy === `t-${t.id}`} onClick={() => markText(t)}>Skip</button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Needs attention */}
+      {(attention.length > 0 || toReview.length > 0) && (
+        <div className="panel yi-panel">
+          <div className="panel-header"><div className="panel-title">Needs attention <span className="badge yi-badge">{attention.length + toReview.length}</span></div></div>
+          <div className="panel-body">
+            {attention.map(a => { const y = byYouth.get(a.memberId); return (
+              <div key={a.id} className="yi-line">
+                <div style={{ flex: 1 }}>
+                  <b>{y?.name || "—"}</b> <span className="yi-muted">· {TYPE[a.type]} with {a.interviewerTitle} · {fmtWhen(a.start)}</span>
+                  <div className="yi-muted">{STATUS_NAMES[a.status]}{a.familyNote ? `: “${a.familyNote}”` : ""}{(a.history || []).slice(-1)[0]?.note ? `: “${a.history.slice(-1)[0].note}”` : ""}</div>
+                </div>
+                {y && <button className="btn btn-outline" onClick={() => setScheduling({ youth: y, appt: a.status === "needs_attention" ? a : null, type: a.type })}>{a.status === "needs_attention" ? "Pick new time" : "Schedule again"}</button>}
+                {a.status === "needs_attention" && <button className="btn btn-ghost" onClick={() => act(`c-${a.id}`, () => post(`/appointments/${a.id}/cancel`, { notify: false }))}>Close</button>}
+              </div>); })}
+            {toReview.map(a => { const y = byYouth.get(a.memberId); return (
+              <div key={a.id} className="yi-line">
+                <div style={{ flex: 1 }}><b>{y?.name || "—"}</b> <span className="yi-muted">· {TYPE[a.type]} with {a.interviewerTitle} · {fmtWhen(a.start)} · marked held automatically</span></div>
+                <button className="btn btn-ghost" onClick={() => act(`o-${a.id}`, () => post(`/appointments/${a.id}/outcome`, { outcome: "missed" }), "Marked missed")}>It didn't happen</button>
+              </div>); })}
+          </div>
+        </div>
+      )}
+
+      {/* Due soon */}
+      {dueList.length > 0 && (
+        <div className="panel yi-panel">
+          <div className="panel-header" style={{ flexWrap: "wrap", gap: 8 }}>
+            <div className="panel-title">Due in the next {data.settings.dueSoonDays} days <span className="badge yi-badge">{dueList.length}</span></div>
+            <button className="btn btn-gold" disabled={busy === "bulk"} onClick={() => { if (window.confirm(`Propose the best open time for all ${dueList.length}? Each gets a tentative hold on the calendar, emails go out now, and texts are queued for you to send.`)) proposeAll(); }}>
+              {busy === "bulk" ? <span className="spinner" /> : null} Propose times for all
+            </button>
+          </div>
+          <div className="panel-body">
+            {dueList.slice().sort((a, b) => a.next.due.localeCompare(b.next.due)).map(y => (
+              <div key={y.id} className="yi-line">
+                <div style={{ flex: 1 }}><b>{y.name}</b> <span className="yi-muted">· {TYPE[y.next.type]}{y.bishopOnly || y.next.type === "annual" ? " (bishop)" : " (counselor)"} · {y.next.never ? "no interview on record" : `${y.next.overdue ? "overdue since" : "due"} ${fmtDate(y.next.due)}`}</span></div>
+                <button className="btn btn-outline" onClick={() => setScheduling({ youth: y })}>Schedule</button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Upcoming */}
+      {upcoming.length > 0 && (
+        <div className="panel yi-panel">
+          <div className="panel-header"><div className="panel-title">Scheduled</div></div>
+          <div className="panel-body">
+            {upcoming.map(a => { const y = byYouth.get(a.memberId); return (
+              <div key={a.id} className="yi-line">
+                <div style={{ flex: 1 }}>
+                  <b>{fmtWhen(a.start)}</b> · {y?.name || "—"} <span className="yi-muted">· {TYPE[a.type]} with {a.interviewerTitle}</span>
+                  <span className={`yi-chip ${a.status === "confirmed" ? "ok" : "wait"}`}>{STATUS_NAMES[a.status]}</span>
+                  {a.calendarError && <div style={{ color: "var(--danger)", fontSize: 11 }}>Calendar: {a.calendarError}</div>}
+                </div>
+                {a.status === "proposed" && <button className="btn btn-ghost" disabled={busy === `cf-${a.id}`} onClick={() => act(`cf-${a.id}`, () => post(`/appointments/${a.id}/confirm`), "Confirmed and invites sent")}>Mark confirmed</button>}
+                {y && <button className="btn btn-ghost" onClick={() => setScheduling({ youth: y, appt: a, type: a.type })}>Reschedule</button>}
+                <button className="btn btn-ghost" onClick={() => { if (window.confirm(`Cancel ${y?.firstName || "this"} ${TYPE[a.type].toLowerCase()} interview on ${fmtWhen(a.start)}?${a.status === "confirmed" ? " The family and interviewer will be told." : ""}`)) act(`x-${a.id}`, () => post(`/appointments/${a.id}/cancel`, {}), "Cancelled"); }}>Cancel</button>
+              </div>); })}
+          </div>
+        </div>
+      )}
+
+      {/* Contact updates report */}
+      {updates.length > 0 && (
+        <div className="panel yi-panel">
+          <div className="panel-header"><div className="panel-title">Contact info families updated — enter in church records <span className="badge yi-badge">{updates.length}</span></div></div>
+          <div className="panel-body">
+            {updates.map(u => (
+              <div key={u.id} className="yi-line">
+                <div style={{ flex: 1 }}><b>{u.youth.name}</b> <span className="yi-muted">· {UPDATE_NAMES[u.field] || u.field}:</span> <span className="yi-upd">{u.value}</span> {u.previous ? <span className="yi-muted">(was {u.previous})</span> : <span className="yi-muted">(new)</span>} <span className="yi-muted">· {fmtDate(u.at)}</span></div>
+                <button className="btn btn-outline" onClick={() => act(`u-${u.id}`, () => post(`/youth/${u.youth.id}/updates/${u.id}/entered`), "Marked as entered")}>Entered in LCR</button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Table */}
+      {youth.length > 0 && (
+        <div className="panel">
+          <div className="panel-header" style={{ flexWrap: "wrap", gap: 10 }}>
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+              {FILTERS.map(f => (
+                <button key={f.id} className={`btn ${filter === f.id ? "btn-outline" : "btn-ghost"}`} style={{ padding: "4px 10px", fontSize: 10, ...(filter === f.id ? { color: "var(--gold)", borderColor: "var(--gold-dim)" } : {}) }} onClick={() => setFilter(f.id)}>
+                  {f.label} <span style={{ opacity: 0.6, marginLeft: 4 }}>{counts[f.id]}</span>
+                </button>
+              ))}
+            </div>
+            <input className="input" placeholder="Search youth or parent…" value={search} onChange={e => setSearch(e.target.value)} style={{ maxWidth: 240 }} />
+          </div>
+          <div className="yi-legend"><span className="yi-sw ym" /> Young men <span className="yi-sw yw" /> Young women <span className="yi-sw in" /> Inactive / less active <span className="yi-sw up" /> Updated by family</div>
+          <div style={{ overflowX: "auto" }}>
+            <table className="yi-table">
+              <thead><tr>
+                {COLS.map(c => <th key={c.key} onClick={() => setSort(s => ({ key: c.key, dir: s.key === c.key && s.dir === "asc" ? "desc" : "asc" }))}>{c.label}{sort.key === c.key ? (sort.dir === "asc" ? " ▲" : " ▼") : ""}</th>)}
+                <th />
+              </tr></thead>
+              <tbody>
+                {rows.map(y => <Row key={y.id} y={y} onEdit={() => setEditing(y)} onSchedule={() => {
+                  const live = appts.find(a => a.memberId === y.id && ["proposed", "confirmed", "needs_attention"].includes(a.status));
+                  setScheduling(live ? { youth: y, appt: live, type: live.type } : { youth: y });
+                }} />)}
+                {!rows.length && <tr><td colSpan={COLS.length + 1} style={{ textAlign: "center", color: "var(--text-muted)", padding: 24 }}>No one matches.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {editing && <EditModal y={editing} adults={data.adults} settings={data.settings} busy={busy === "edit"} onClose={() => setEditing(null)}
+        onSave={(patch) => act("edit", async () => { await call(`/youth/${editing.id}`, { method: "PATCH", body: JSON.stringify(patch) }); setEditing(null); }, "Saved")} />}
+      {scheduling && <ScheduleModal s={scheduling} call={call} post={post} onClose={() => setScheduling(null)} onDone={(msg) => { setScheduling(null); showToast(msg); load(); }} />}
+      {settingsOpen && <SettingsModal settings={data.settings} interviewers={data.interviewers} onClose={() => setSettingsOpen(false)}
+        onSave={(b) => act("settings", async () => { await call("/settings", { method: "PUT", body: JSON.stringify(b) }); setSettingsOpen(false); }, "Settings saved")} />}
+      {importing && <ImportModal imp={importing} onClose={() => setImporting(null)} onPick={() => sheetRef.current?.click()}
+        onCommit={() => act("import", async () => { const r = await post("/import/commit", { rows: importing.preview.rows.filter(r => r.memberId) }); setImporting(null); showToast(`Imported ${r.applied} youth`); })} busy={busy === "import"} />}
+      {dirUpload && (
+        <Modal title="Ward directory" onClose={() => setDirUpload(null)}>
+          {dirUpload.stage === "reading" && <div><span className="spinner" /> Reading the PDF…</div>}
+          {dirUpload.stage === "error" && <div style={{ color: "var(--danger)" }}>{dirUpload.error}</div>}
+          {dirUpload.stage === "preview" && (() => { const p = dirUpload.preview; return (<>
+            <div>{p.summary.total} members read{p.reportDate ? ` (report from ${fmtDate(p.reportDate)})` : ""}: {p.summary.added} new, {p.summary.unchanged} already here{p.summary.missing ? `, ${p.summary.missing} no longer listed` : ""}.</div>
+            {p.warnings?.length > 0 && <div className="yi-muted" style={{ marginTop: 8 }}>{p.warnings.slice(0, 5).map((w, i) => <div key={i}>• {w}</div>)}</div>}
+            <div className="yi-muted" style={{ marginTop: 8 }}>This is the same directory the Prayer List uses; saving updates both.</div>
+            <div className="yi-modal-actions"><button className="btn btn-ghost" onClick={() => setDirUpload(null)}>Cancel</button><button className="btn btn-gold" disabled={busy === "dir"} onClick={commitDirectory}>Save directory</button></div>
+          </>); })()}
+        </Modal>
+      )}
+      {toast && <div className="toast">{toast}</div>}
+      <style>{CSS}</style>
+    </div>
+  );
+}
+
+// ─── Table row ────────────────────────────────────────────────────────────────
+function InterviewCell({ c }) {
+  return (
+    <div className="yi-cell">
+      {c.scheduled ? <div><span className={`yi-chip ${c.scheduled.status === "confirmed" ? "ok" : "wait"}`}>{c.scheduled.status === "confirmed" ? "✓" : "…"} {fmtWhen(c.scheduled.start)}</span></div>
+        : c.due ? <div className={c.overdue ? "yi-over" : "yi-muted"}>{c.overdue ? `Overdue since ${fmtDate(c.due)}` : c.due <= todayISO() ? "Due now" : `Next ${fmtDate(c.due)}`}</div> : null}
+      {c.last && <div className="yi-muted">Last {fmtDate(c.last)}</div>}
+      {!c.last && !c.scheduled && !c.due && <span className="yi-muted">—</span>}
+    </div>
+  );
+}
+function Row({ y, onEdit, onSchedule }) {
+  const upd = new Set(y.updatedFields);
+  const cls = ["yi-row", y.status !== "active" ? "in" : y.gender === "M" ? "ym" : y.gender === "F" ? "yw" : "", y.leftProgram ? "left" : ""].join(" ");
+  const u = (f, v) => <td className={upd.has(f) ? "yi-updated" : ""}>{v || <span className="yi-muted">—</span>}</td>;
+  const trCls = { current: "ok", expiring: "wait", expired: "bad" }[y.temple.status] || "";
+  return (
+    <tr className={cls}>
+      <td><button className="yi-name" onClick={onEdit}>{y.name}</button>{!y.baptized && <span className="yi-chip">UB</span>}{!y.inDirectory && <span className="yi-chip bad">Not in directory</span>}</td>
+      <td>{y.age}</td>
+      <td>{y.gender}</td>
+      <td>{y.statusLabel}</td>
+      <td><InterviewCell c={y.annual} /></td>
+      <td><InterviewCell c={y.semi} />{y.bishopOnly && <div className="yi-muted">with bishop</div>}</td>
+      <td><span className={`yi-chip ${trCls}`}>{y.temple.label}</span></td>
+      <td>{fmtDate(y.temple.issued) || <span className="yi-muted">—</span>}</td>
+      <td>{fmtMonth(y.temple.expires) || <span className="yi-muted">—</span>}</td>
+      <td>{y.advancement.label}{y.advancement.due && <span className="yi-chip wait">To {y.advancement.due}</span>}</td>
+      {u("youthPhone", y.youthPhone)}{u("youthEmail", y.youthEmail)}
+      <td>{y.dad.name || <span className="yi-muted">—</span>}{y.dad.guessed && <span className="yi-guess" title="Guessed from the directory — open the row to confirm">?</span>}</td>
+      {u("dadPhone", y.dad.phone)}{u("dadEmail", y.dad.email)}
+      <td>{y.mom.name || <span className="yi-muted">—</span>}{y.mom.guessed && <span className="yi-guess" title="Guessed from the directory — open the row to confirm">?</span>}</td>
+      {u("momPhone", y.mom.phone)}{u("momEmail", y.mom.email)}
+      <td><button className="btn btn-outline" style={{ padding: "3px 10px", fontSize: 10 }} onClick={onSchedule}>{y.next.scheduled ? "View" : "Schedule"}</button></td>
+    </tr>
+  );
+}
+
+// ─── Modals ───────────────────────────────────────────────────────────────────
+function Modal({ title, onClose, children, wide }) {
+  return (
+    <div className="yi-modal-bg" onClick={onClose}>
+      <div className="panel yi-modal" style={wide ? { maxWidth: 760 } : null} onClick={e => e.stopPropagation()}>
+        <div className="panel-header"><div className="panel-title">{title}</div><button className="btn btn-ghost" onClick={onClose}>✕</button></div>
+        <div className="panel-body">{children}</div>
+      </div>
+    </div>
+  );
+}
+const Field = ({ label, children, hint }) => <label className="field yi-field"><span className="label">{label}</span>{children}{hint && <span className="yi-muted" style={{ fontSize: 10 }}>{hint}</span>}</label>;
+
+function ScheduleModal({ s, call, post, onClose, onDone }) {
+  const { youth: y, appt } = s;
+  const [type, setType] = useState(s.type || y.next.type);
+  const [sug, setSug] = useState(null);
+  const [err, setErr] = useState(null);
+  const [pick, setPick] = useState(null);            // { interviewerId, start }
+  const [custom, setCustom] = useState("");
+  const [notify, setNotify] = useState({ youth: true, dad: true, mom: true });
+  const [busy, setBusy] = useState(false);
+  const [interviewerId, setInterviewerId] = useState(appt?.interviewerUserId || "");
+
+  useEffect(() => {
+    let live = true;
+    setSug(null); setErr(null);
+    post(`/youth/${y.id}/suggest`, { type, ...(interviewerId ? { interviewerId } : {}) })
+      .then(r => { if (!live) return; setSug(r); const o = r.options.find(o => o.slots.length); if (o && !appt) setPick({ interviewerId: o.interviewer.id, start: o.slots[0].start }); })
+      .catch(e => live && setErr(e.message));
+    return () => { live = false; };
+  }, [y.id, type, interviewerId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const customISO = custom ? new Date(custom).toISOString() : null;   // browser local time; the ward is in one zone
+  const chosen = customISO ? { interviewerId: pick?.interviewerId || interviewerId || sug?.options?.[0]?.interviewer.id, start: customISO } : pick;
+
+  const submit = async (force = false) => {
+    if (!chosen?.start || !chosen?.interviewerId) return setErr("Pick a time");
+    setBusy(true); setErr(null);
+    try {
+      if (appt) {
+        await post(`/appointments/${appt.id}/reschedule`, { start: chosen.start, force });
+        onDone(`Moved to ${fmtWhen(chosen.start)}${appt.status === "confirmed" ? " — updated invites sent" : " — new invite sent"}`);
+      } else {
+        const r = await post(`/youth/${y.id}/propose`, { type, interviewerId: chosen.interviewerId, start: chosen.start, notify, force });
+        const emails = (r.appointment.emails || []).filter(e => e.ok).length;
+        onDone(`Proposed ${fmtWhen(chosen.start)}. ${emails ? `${emails} email${emails > 1 ? "s" : ""} sent. ` : ""}${r.appointment.outbox.length ? "Texts are ready to send at the top." : ""}`);
+      }
+    } catch (e) {
+      if (e.body?.conflict && window.confirm(`${e.message} Book it anyway?`)) { setBusy(false); return submit(true); }
+      setErr(e.message);
+    }
+    setBusy(false);
+  };
+
+  const who = [["youth", y.fullName, y.youthPhone, y.youthEmail], ["dad", y.dad.name, y.dad.phone, y.dad.email], ["mom", y.mom.name, y.mom.phone, y.mom.email]].filter(r => r[1] || r[2] || r[3]);
+  const unreachable = who.filter(r => !r[2] && !r[3]);
+
+  return (
+    <Modal title={`${appt ? "Reschedule" : "Schedule"} — ${y.name}`} onClose={onClose} wide>
+      {!appt && (
+        <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+          {["annual", "semi"].map(t => <button key={t} className={`btn ${type === t ? "btn-gold" : "btn-ghost"}`} onClick={() => setType(t)}>{TYPE[t]}{y.next.type === t ? " (due)" : ""}</button>)}
+        </div>
+      )}
+      {sug && <div className="yi-muted" style={{ marginBottom: 10 }}>{sug.rule} {sug.due ? `Due ${fmtDate(sug.due)}.` : ""} Slots are 15 minutes inside office hours, as close to other appointments as possible.</div>}
+      {err && <div style={{ color: "var(--danger)", marginBottom: 10 }}>{err}</div>}
+      {!sug && !err && <div><span className="spinner" /> Checking calendars…</div>}
+      {sug?.options.map(o => (
+        <div key={o.interviewer.id} style={{ marginBottom: 12 }}>
+          <div className="label" style={{ marginBottom: 6 }}>{o.interviewer.title}</div>
+          {o.error && <div style={{ color: "var(--danger)", fontSize: 11 }}>{o.error}</div>}
+          {!o.error && !o.slots.length && <div className="yi-muted">No open times in the next few weeks — try a specific time below.</div>}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {o.slots.map(sl => {
+              const on = !customISO && pick?.start === sl.start && pick?.interviewerId === o.interviewer.id;
+              return <button key={sl.start} className={`btn ${on ? "btn-gold" : "btn-outline"}`} style={{ fontSize: 11 }} onClick={() => { setCustom(""); setPick({ interviewerId: o.interviewer.id, start: sl.start }); }}>
+                {sl.label}{sl.nextTo ? " ★" : ""}
+              </button>;
+            })}
+          </div>
+        </div>
+      ))}
+      {sug && (
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+          <Field label="Or a specific time"><input className="input" type="datetime-local" step={900} value={custom} onChange={e => setCustom(e.target.value)} /></Field>
+          <Field label="Interviewer">
+            <select className="input" value={interviewerId} onChange={e => setInterviewerId(e.target.value)}>
+              <option value="">Suggested ({sug.options.map(o => o.interviewer.title).join(" / ")})</option>
+              {sug.choices.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}
+            </select>
+          </Field>
+        </div>
+      )}
+      {!appt && (
+        <>
+          <div className="label" style={{ marginTop: 14, marginBottom: 6 }}>Let them know</div>
+          {who.map(([k, name, phone, email]) => (
+            <label key={k} className="yi-check">
+              <input type="checkbox" checked={notify[k]} onChange={e => setNotify(n => ({ ...n, [k]: e.target.checked }))} />
+              {name || (k === "youth" ? "Youth" : k)} <span className="yi-muted">· {[email && "email", phone && "text"].filter(Boolean).join(" + ") || "no contact info"}</span>
+            </label>
+          ))}
+          {unreachable.length > 0 && <div className="yi-muted" style={{ marginTop: 6 }}>No phone or email for {unreachable.map(r => r[1]).join(", ")} — add one in the youth's details, or they'll only hear about it from someone else.</div>}
+          <div className="yi-muted" style={{ marginTop: 6 }}>★ = right next to another appointment. Parents are always included unless you uncheck them.</div>
+        </>
+      )}
+      <div className="yi-modal-actions">
+        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn btn-gold" disabled={busy || !chosen?.start} onClick={() => submit(false)}>{busy ? <span className="spinner" /> : null}{appt ? "Move it" : "Send invite"}</button>
+      </div>
+    </Modal>
+  );
+}
+
+function ParentEditor({ label, p, adults, gender, onChange }) {
+  const mode = p === null ? "guess" : p?.none ? "none" : p?.memberId ? "member" : "manual";
+  return (
+    <div className="yi-parent">
+      <div className="label">{label}</div>
+      <select className="input" value={mode} onChange={e => {
+        const m = e.target.value;
+        onChange(m === "guess" ? null : m === "none" ? { none: true } : m === "member" ? { memberId: adults.find(a => a.gender === gender)?.id || adults[0]?.id } : { name: "", phone: "", email: "" });
+      }}>
+        <option value="guess">Use the directory's guess</option>
+        <option value="member">Pick from the directory</option>
+        <option value="manual">Type it in</option>
+        <option value="none">None / not in the home</option>
+      </select>
+      {mode === "member" && (
+        <select className="input" value={p.memberId} onChange={e => onChange({ ...p, memberId: e.target.value })}>
+          {adults.filter(a => !gender || a.gender === gender || a.id === p.memberId).map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </select>
+      )}
+      {mode === "manual" && <input className="input" placeholder="Name" value={p.name || ""} onChange={e => onChange({ ...p, name: e.target.value })} />}
+      {(mode === "member" || mode === "manual") && (<>
+        <input className="input" placeholder={mode === "member" ? "Phone (blank = directory)" : "Phone"} value={p.phone ?? ""} onChange={e => onChange({ ...p, phone: e.target.value })} />
+        <input className="input" placeholder={mode === "member" ? "Email (blank = directory)" : "Email"} value={p.email ?? ""} onChange={e => onChange({ ...p, email: e.target.value })} />
+      </>)}
+    </div>
+  );
+}
+
+function EditModal({ y, adults, settings, busy, onClose, onSave }) {
+  const parentInit = (p) => (p.guessed ? null : p.none ? { none: true } : p.memberId ? { memberId: p.memberId } : { name: p.name, phone: p.phone, email: p.email });
+  const [init] = useState(() => ({
+    status: y.status, baptized: y.baptized, recordedOffice: y.recordedOffice || "",
+    temple: { has: !!y.temple.has || !!y.temple.expires, issued: y.temple.issued || "", expires: y.temple.expires ? y.temple.expires.slice(0, 7) : "" },
+    lastAnnual: y.annual.last || "", lastSemi: y.semi.last || "",
+    youthPhone: y.youthPhone || "", youthEmail: y.youthEmail || "",
+    dad: parentInit(y.dad), mom: parentInit(y.mom),
+    notes: y.notes, leftProgram: y.leftProgram,
+  }));
+  const [f, setF] = useState(init);
+  const set = (k, v) => setF(x => ({ ...x, [k]: v }));
+  // Only send what changed, so directory values don't turn into overrides.
+  const save = () => {
+    const clean = (p) => (p && !p.none ? Object.fromEntries(Object.entries(p).filter(([, v]) => v !== "")) : p);
+    const out = {};
+    for (const k of Object.keys(f)) {
+      if (JSON.stringify(f[k]) === JSON.stringify(init[k])) continue;
+      if (k === "temple") out.temple = { has: f.temple.has, issued: f.temple.issued || null, expires: f.temple.expires ? `${f.temple.expires}-01` : null };
+      else if (k === "lastAnnual" || k === "lastSemi") out[k] = f[k] || null;
+      else if (k === "dad" || k === "mom") out[k] = clean(f[k]);
+      else out[k] = f[k];
+    }
+    if (!Object.keys(out).length) return onClose();
+    onSave(out);
+  };
+  return (
+    <Modal title={y.name} onClose={onClose} wide>
+      <div className="yi-muted" style={{ marginBottom: 10 }}>Age {y.age} · {y.gender === "M" ? "Young man" : y.gender === "F" ? "Young woman" : ""} · born {fmtDate(y.birthDate)}</div>
+      <div className="yi-grid">
+        <Field label="Activity">
+          <select className="input" value={f.status} onChange={e => set("status", e.target.value)}>
+            <option value="active">Active</option><option value="less_active">Less active</option><option value="inactive">Inactive</option>
+          </select>
+        </Field>
+        <Field label="Baptized">
+          <select className="input" value={f.baptized ? "y" : "n"} onChange={e => set("baptized", e.target.value === "y")}><option value="y">Yes</option><option value="n">No (UB)</option></select>
+        </Field>
+        {y.gender === "M" && (
+          <Field label="Priesthood office held" hint={y.advancement.due ? `Old enough for ${y.advancement.due}` : null}>
+            <select className="input" value={f.recordedOffice} onChange={e => set("recordedOffice", e.target.value)}>
+              <option value="">Not recorded / none</option><option value="deacon">Deacon</option><option value="teacher">Teacher</option><option value="priest">Priest</option>
+            </select>
+          </Field>
+        )}
+        <Field label="Last annual interview"><input className="input" type="date" value={f.lastAnnual} onChange={e => set("lastAnnual", e.target.value)} /></Field>
+        <Field label="Last semi-annual interview"><input className="input" type="date" value={f.lastSemi} onChange={e => set("lastSemi", e.target.value)} /></Field>
+      </div>
+      <div className="label" style={{ marginTop: 12 }}>Temple recommend</div>
+      <div className="yi-grid">
+        <Field label="Has one"><select className="input" value={f.temple.has ? "y" : "n"} onChange={e => set("temple", { ...f.temple, has: e.target.value === "y" })}><option value="n">No</option><option value="y">Yes</option></select></Field>
+        <Field label="Issued"><input className="input" type="date" value={f.temple.issued} onChange={e => set("temple", { ...f.temple, issued: e.target.value })} /></Field>
+        <Field label="Expires (month)" hint={`Blank = issued + ${settings.recommendValidMonths} months`}><input className="input" type="month" value={f.temple.expires} onChange={e => set("temple", { ...f.temple, expires: e.target.value })} /></Field>
+      </div>
+      <div className="label" style={{ marginTop: 12 }}>Contacts</div>
+      <div className="yi-grid">
+        <Field label="Youth phone"><input className="input" value={f.youthPhone || ""} onChange={e => set("youthPhone", e.target.value)} /></Field>
+        <Field label="Youth email"><input className="input" value={f.youthEmail || ""} onChange={e => set("youthEmail", e.target.value)} /></Field>
+      </div>
+      <div className="yi-grid">
+        <ParentEditor label={`Dad${y.dad.guessed ? ` (guess: ${y.dad.name})` : ""}`} p={f.dad} adults={adults} gender="M" onChange={v => set("dad", v)} />
+        <ParentEditor label={`Mom${y.mom.guessed ? ` (guess: ${y.mom.name})` : ""}`} p={f.mom} adults={adults} gender="F" onChange={v => set("mom", v)} />
+      </div>
+      <Field label="Notes"><textarea className="input" rows={3} value={f.notes} onChange={e => set("notes", e.target.value)} /></Field>
+      <label className="yi-check"><input type="checkbox" checked={f.leftProgram} onChange={e => set("leftProgram", e.target.checked)} /> No longer in the youth program (graduated, moved to elders quorum, etc.)</label>
+      <div className="yi-modal-actions"><button className="btn btn-ghost" onClick={onClose}>Cancel</button><button className="btn btn-gold" disabled={busy} onClick={save}>{busy ? <span className="spinner" /> : null}Save</button></div>
+    </Modal>
+  );
+}
+
+function HoursEditor({ list, onChange }) {
+  return (
+    <div>
+      {list.map((h, i) => (
+        <div key={i} style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 6, flexWrap: "wrap" }}>
+          <select className="input" style={{ width: 130 }} value={h.dow} onChange={e => onChange(list.map((x, j) => j === i ? { ...x, dow: +e.target.value } : x))}>{DAYS.map((d, k) => <option key={k} value={k}>{d}</option>)}</select>
+          <select className="input" style={{ width: 130 }} value={h.start === "church" ? "church" : "time"} onChange={e => onChange(list.map((x, j) => j === i ? { ...x, start: e.target.value === "church" ? "church" : "18:00" } : x))}>
+            <option value="church">after church</option><option value="time">from…</option>
+          </select>
+          {h.start !== "church" && <input className="input" type="time" style={{ width: 110 }} value={h.start} onChange={e => onChange(list.map((x, j) => j === i ? { ...x, start: e.target.value } : x))} />}
+          <span className="yi-muted">until</span>
+          <input className="input" type="time" style={{ width: 110 }} value={h.end} onChange={e => onChange(list.map((x, j) => j === i ? { ...x, end: e.target.value } : x))} />
+          <button className="btn btn-ghost" onClick={() => onChange(list.filter((_, j) => j !== i))}>✕</button>
+        </div>
+      ))}
+      <button className="btn btn-ghost" onClick={() => onChange([...list, { dow: 0, start: "church", end: "15:30" }])}>+ Add hours</button>
+    </div>
+  );
+}
+
+function SettingsModal({ settings, interviewers, onClose, onSave }) {
+  const [s, setS] = useState(() => JSON.parse(JSON.stringify(settings)));
+  const counselors = interviewers.filter(u => u.position !== "bishop");
+  const CLS = [["deacon", "Deacons"], ["teacher", "Teachers"], ["priest", "Priests"], ["gatherers", "Gatherers of Light"], ["messengers", "Messengers of Hope"], ["builders", "Builders of Faith"]];
+  return (
+    <Modal title="Youth interview settings" onClose={onClose} wide>
+      <div className="label">Bishop's office hours</div>
+      <HoursEditor list={s.officeHours.bishop} onChange={v => setS(x => ({ ...x, officeHours: { ...x.officeHours, bishop: v } }))} />
+      <div className="label" style={{ marginTop: 12 }}>Counselors' office hours</div>
+      <HoursEditor list={s.officeHours.counselor} onChange={v => setS(x => ({ ...x, officeHours: { ...x.officeHours, counselor: v } }))} />
+      <div className="yi-grid" style={{ marginTop: 12 }}>
+        <Field label="Church usually ends" hint="Used when there's no “Church” event on the calendar that Sunday"><input className="input" type="time" value={s.churchEnds} onChange={e => setS(x => ({ ...x, churchEnds: e.target.value }))} /></Field>
+        <Field label="Minimum notice (days)"><input className="input" type="number" min={0} max={30} value={s.minNoticeDays} onChange={e => setS(x => ({ ...x, minNoticeDays: e.target.value }))} /></Field>
+        <Field label="Look ahead (weeks)"><input className="input" type="number" min={1} max={26} value={s.searchWeeks} onChange={e => setS(x => ({ ...x, searchWeeks: e.target.value }))} /></Field>
+        <Field label="“Due soon” window (days)"><input className="input" type="number" min={7} max={120} value={s.dueSoonDays} onChange={e => setS(x => ({ ...x, dueSoonDays: e.target.value }))} /></Field>
+        <Field label="Recommend valid (months)"><input className="input" type="number" min={1} max={60} value={s.recommendValidMonths} onChange={e => setS(x => ({ ...x, recommendValidMonths: e.target.value }))} /></Field>
+        <Field label="Where (shown to families)"><input className="input" value={s.location} onChange={e => setS(x => ({ ...x, location: e.target.value }))} /></Field>
+      </div>
+      <div className="label" style={{ marginTop: 12 }}>Counselor for semi-annual interviews</div>
+      <div className="yi-grid">
+        {CLS.map(([k, label]) => (
+          <Field key={k} label={label}>
+            <select className="input" value={s.counselorByClass[k] || ""} onChange={e => setS(x => ({ ...x, counselorByClass: { ...x.counselorByClass, [k]: e.target.value } }))}>
+              <option value="">Whoever is open soonest</option>
+              {counselors.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}
+            </select>
+          </Field>
+        ))}
+      </div>
+      <div className="yi-modal-actions"><button className="btn btn-ghost" onClick={onClose}>Cancel</button><button className="btn btn-gold" onClick={() => onSave(s)}>Save</button></div>
+    </Modal>
+  );
+}
+
+function ImportModal({ imp, onClose, onPick, onCommit, busy }) {
+  return (
+    <Modal title="Import youth spreadsheet" onClose={onClose}>
+      {imp.stage === "reading" && <div><span className="spinner" /> Reading…</div>}
+      {imp.stage === "error" && <><div style={{ color: "var(--danger)" }}>{imp.error}</div><div className="yi-modal-actions"><button className="btn btn-outline" onClick={onPick}>Pick another file</button></div></>}
+      {imp.stage === "preview" && (() => { const p = imp.preview; const r = p.rows.filter(x => x.memberId); return (<>
+        <div>Matched <b>{p.matched}</b> of {p.rows.length} rows to the directory.</div>
+        <ul className="yi-muted" style={{ marginTop: 8 }}>
+          <li>{r.filter(x => x.inactive).length} inactive (yellow), {r.filter(x => x.unbaptized).length} unbaptized (UB)</li>
+          <li>{r.filter(x => x.lastAnnual).length} annual and {r.filter(x => x.lastSemi).length} semi-annual dates</li>
+          <li>{r.filter(x => x.templeExpires).length} temple recommend expirations</li>
+          <li>{r.filter(x => x.dadName || x.momName).length} with parent names</li>
+        </ul>
+        {p.unmatched.length > 0 && <div className="yi-muted" style={{ marginTop: 8 }}>Not in the directory (skipped): {p.unmatched.join("; ")}</div>}
+        <div className="yi-muted" style={{ marginTop: 8 }}>Emails in the sheet are added as the youth's email only where the directory has none — check whose they are. Notes from “App issues” go into each youth's notes.</div>
+        <div className="yi-modal-actions"><button className="btn btn-ghost" onClick={onClose}>Cancel</button><button className="btn btn-gold" disabled={busy || !p.matched} onClick={onCommit}>{busy ? <span className="spinner" /> : null}Import {p.matched}</button></div>
+      </>); })()}
+    </Modal>
+  );
+}
+
+const CSS = `
+  .youth-iv .yi-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  .youth-iv .yi-meta { font-size: 11px; color: var(--text-muted); letter-spacing: 0.04em; }
+  .youth-iv .yi-banner { border: 1px solid var(--gold-dim); background: var(--gold-glow); color: var(--text); border-radius: var(--radius-lg); padding: 10px 14px; font-size: 12px; margin-bottom: 14px; line-height: 1.6; }
+  .youth-iv .yi-panel { margin-bottom: 16px; }
+  .youth-iv .yi-texts { border-color: var(--gold-dim); }
+  .youth-iv .yi-badge { background: var(--gold-glow); color: var(--gold); margin-left: 8px; }
+  .youth-iv .yi-help { font-size: 11px; color: var(--text-muted); margin-bottom: 10px; }
+  .youth-iv .yi-line { display: flex; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 12px; flex-wrap: wrap; }
+  .youth-iv .yi-line:last-child { border-bottom: 0; }
+  .youth-iv .yi-muted { color: var(--text-muted); font-size: 11px; }
+  .youth-iv .yi-clip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .youth-iv .yi-upd { color: var(--gold); font-weight: 600; }
+  .youth-iv .yi-over { color: var(--danger); font-size: 11px; font-weight: 600; }
+  .youth-iv .yi-chip { display: inline-block; margin-left: 6px; font-size: 9px; letter-spacing: 0.06em; text-transform: uppercase; padding: 1px 6px; border-radius: 2px; border: 1px solid var(--border2); color: var(--text-muted); white-space: nowrap; }
+  .youth-iv .yi-chip.ok { border-color: rgba(74,122,94,0.6); color: var(--success); }
+  .youth-iv .yi-chip.wait { border-color: var(--gold-dim); color: var(--gold); }
+  .youth-iv .yi-chip.bad { border-color: rgba(160,90,90,0.5); color: var(--danger); }
+  .youth-iv .yi-cell .yi-chip { margin-left: 0; }
+  .youth-iv .yi-guess { margin-left: 4px; font-size: 10px; color: var(--gold); cursor: help; }
+  .youth-iv .yi-legend { display: flex; gap: 6px 14px; align-items: center; flex-wrap: wrap; font-size: 10px; color: var(--text-muted); padding: 8px 14px; border-bottom: 1px solid var(--border); }
+  .youth-iv .yi-sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: -8px; vertical-align: middle; border: 1px solid var(--border2); }
+  .youth-iv .yi-sw.ym, .youth-iv tr.ym td { background: rgba(91,127,166,0.16); }
+  .youth-iv .yi-sw.yw, .youth-iv tr.yw td { background: rgba(201,110,140,0.14); }
+  .youth-iv .yi-sw.in, .youth-iv tr.in td { background: rgba(240,215,0,0.20); }
+  .youth-iv .yi-sw.up { box-shadow: inset 0 0 0 2px var(--gold); }
+  .youth-iv tr.left td { opacity: 0.5; }
+  .youth-iv .yi-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .youth-iv .yi-table th { text-align: left; font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-muted); font-weight: 500; padding: 10px 10px; border-bottom: 1px solid var(--border); cursor: pointer; white-space: nowrap; background: var(--surface2); position: sticky; top: 0; z-index: 1; }
+  .youth-iv .yi-table td { padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; white-space: nowrap; }
+  .youth-iv .yi-table td.yi-updated { box-shadow: inset 0 0 0 2px var(--gold); }
+  .youth-iv .yi-name { background: none; border: 0; padding: 0; color: var(--text); font: inherit; cursor: pointer; text-decoration: underline dotted var(--text-muted); text-underline-offset: 3px; }
+  .youth-iv .yi-modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.55); display: flex; align-items: flex-start; justify-content: center; padding: 40px 12px; z-index: 200; overflow-y: auto; }
+  .youth-iv .yi-modal { width: 100%; max-width: 560px; }
+  .youth-iv .yi-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  .youth-iv .yi-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+  .youth-iv .yi-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
+  .youth-iv .yi-parent { display: flex; flex-direction: column; gap: 6px; }
+  .youth-iv .yi-check { display: flex; gap: 8px; align-items: center; font-size: 12px; padding: 4px 0; }
+  @media (max-width: 640px) { .youth-iv .yi-line .btn { padding: 6px 10px; } }
+`;

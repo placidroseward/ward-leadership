@@ -14,7 +14,7 @@ export const CSRF_EXEMPT = [];
 const RULES = [
   { rx: /^\/api\/admin(\/|$)/, check: isAdmin, msg: "Admin access required" },
   { rx: /^\/api\/calendar\/debug$/, check: isAdmin, msg: "Admin access required" },
-  { rx: /^\/api\/(bishopric|sacrament|prayer-list|member-callings)(\/|$)/, check: canSeeBishopric, msg: "Bishopric access required" },
+  { rx: /^\/api\/(bishopric|sacrament|prayer-list|member-callings|youth-interviews)(\/|$)/, check: canSeeBishopric, msg: "Bishopric access required" },
   { rx: /^\/api\/(pulse|agendas|goals|mission-plan|minutes|members|sent-pulses|wardcouncil)(\/|$)/, check: canSeeWardCouncil, msg: "Ward Council access required" },
 ];
 
@@ -22,6 +22,7 @@ const RULES = [
 const SENSITIVE_READS = [
   /^\/api\/prayer-list(\/|$)/,
   /^\/api\/member-callings(\/|$)/,
+  /^\/api\/youth-interviews(\/|$)/,
   /^\/api\/bishopric\/(inbox|notes|pulse)(\/|$)/,
   /^\/api\/users$/,
 ];

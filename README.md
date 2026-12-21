@@ -22,6 +22,59 @@ A full-stack AI-powered tool for the Executive Secretary of a Ward Council (The 
 
 ---
 
+## Youth Interviews (Bishopric → Youth Interviews)
+
+Tracks and schedules annual (bishop) and semi-annual (counselor) interviews for
+youth — everyone from January of the year they turn 12 through age 18.
+
+**Where the data comes from**
+- Youth, birthdays, gender, phone and email come from the weekly church
+  **Member List PDF** (the same upload as the Prayer List; you can upload it
+  from either tab).
+- The directory has no households, so parents are *guessed* (same family, 15+
+  years older, shared phone/email). A **?** next to a parent means "guessed" —
+  click the youth's name to confirm or fix it.
+- **Import spreadsheet** reads the hand-kept youth .xlsx once: yellow = inactive,
+  "UB" = unbaptized, blue/pink = young men/women, Annual/Semi dates, Temple
+  (expiration month), "To Teacher"/"To Priest", parent names/phones, and the
+  App issues column (into notes).
+
+**Rules**
+- Annual → bishop. Semi-annual → a counselor (pick one per class in Settings,
+  or "whoever is open soonest"). Less active, inactive or unbaptized → bishop.
+- Each interview puts the other type 6 months later (based on the scheduled
+  date), so the church app's birthday-based "due" dates don't matter here.
+- Classes: turning 12–13 Deacon / Gatherers of Light, 14–15 Teacher /
+  Messengers of Hope, 16+ Priest / Builders of Faith. A young man whose
+  recorded office is behind his age shows "To Teacher" etc.
+- Slots are 15 minutes inside office hours (Settings; defaults: bishop Tuesday
+  6–9 PM and Sunday after church–3:30 PM, counselors Sunday after church–3:30
+  PM). "After church" = the end of the event called Church that Sunday, else
+  the "Church usually ends" setting. The suggested slot sits right next to an
+  existing appointment when there is one (★).
+
+**The loop**
+1. *Schedule* (or *Propose times for all* in "Due soon") puts a **Tentative**
+   hold on the Bishop Appointment / Counselor calendar.
+2. Youth and parents get a link (`/i/…`): by email right away, and by text from
+   the **Texts to send** list — tap *Text* on your phone and Messages opens with
+   the note filled in, sent from your own number. (Carrier email-to-text
+   gateways have shut down, so free automated texting isn't possible.)
+3. From the link they accept, pick another open time (auto-confirmed), say
+   what works (→ *Needs attention*), decline, or fix their email/phone.
+4. On confirm, the hold becomes a real event, and the interviewer, youth and
+   parents get an email with a calendar invite; texts are queued for anyone
+   without email.
+5. Contact info a family changed is highlighted in the table and listed under
+   "enter in church records" until you click *Entered in LCR*.
+6. Nightly: unanswered proposals whose time passed are released; confirmed
+   interviews are marked held (click *It didn't happen* to undo).
+
+Optional: `PUBLIC_APP_URL` (e.g. `https://leaders.example.org`) sets the link
+host if the app is reached through more than one address.
+
+---
+
 ## Setup (Step by Step)
 
 ### 1. Prerequisites

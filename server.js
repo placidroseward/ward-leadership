@@ -14,6 +14,7 @@ import { generateAgenda, suggestGoals, suggestMissionActions, generateBishopricA
 import { ALL_MEMBERS, ORG_CATALOG } from "./src/data/council.js";
 import { registerPrayerRoutes } from "./prayerRoutes.js";
 import { registerCallingsRoutes, handleSetApartMessage } from "./callingsRoutes.js";
+import { registerYouthInterviewRoutes } from "./youthInterviewRoutes.js";
 import { securityHeaders, csrfGuard, loadSession, audit, revokeUserSessions, IS_PROD } from "./security/core.js";
 import { apiGate, CSRF_EXEMPT } from "./security/gates.js";
 import { registerAuthRoutes } from "./security/authRoutes.js";
@@ -1617,6 +1618,9 @@ registerPrayerRoutes(app);
 
 // ─── MEMBER CALLINGS (Bishopric) ──────────────────────────────────────────────
 registerCallingsRoutes(app);
+
+// ─── YOUTH INTERVIEWS (Bishopric) + the public /i/:token response page ───────
+registerYouthInterviewRoutes(app);
 
 // ─── DASHBOARD META API ────────────────────────────────────────────────────────
 app.get("/api/week", (req, res) => res.json({ week: getWeekKey() }));
