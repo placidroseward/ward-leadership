@@ -47,6 +47,7 @@ export default function YouthInterviews({ api, user }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [importing, setImporting] = useState(null);
   const [dirUpload, setDirUpload] = useState(null);
+  const [dueOpen, setDueOpen] = useState(false);
   const sheetRef = useRef(null);
   const dirRef = useRef(null);
 
@@ -232,23 +233,56 @@ export default function YouthInterviews({ api, user }) {
         </div>
       )}
 
+      {/* Table */}
+      {youth.length > 0 && (
+        <div className="panel">
+          <div className="panel-header" style={{ flexWrap: "wrap", gap: 10 }}>
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+              {FILTERS.map(f => (
+                <button key={f.id} className={`btn ${filter === f.id ? "btn-outline" : "btn-ghost"}`} style={{ padding: "4px 10px", fontSize: 10, ...(filter === f.id ? { color: "var(--gold)", borderColor: "var(--gold-dim)" } : {}) }} onClick={() => setFilter(f.id)}>
+                  {f.label} <span style={{ opacity: 0.6, marginLeft: 4 }}>{counts[f.id]}</span>
+                </button>
+              ))}
+            </div>
+            <input className="input" placeholder="Search youth or parent…" value={search} onChange={e => setSearch(e.target.value)} style={{ maxWidth: 240 }} />
+          </div>
+          <div className="yi-legend"><span className="yi-sw ym" /> Young men <span className="yi-sw yw" /> Young women <span className="yi-sw in" /> Inactive / less active <span className="yi-sw up" /> Updated by family</div>
+          <div style={{ overflowX: "auto" }}>
+            <table className="yi-table">
+              <thead><tr>
+                {COLS.map(c => <th key={c.key} onClick={() => setSort(s => ({ key: c.key, dir: s.key === c.key && s.dir === "asc" ? "desc" : "asc" }))}>{c.label}{sort.key === c.key ? (sort.dir === "asc" ? " ▲" : " ▼") : ""}</th>)}
+                <th />
+              </tr></thead>
+              <tbody>
+                {rows.map(y => <Row key={y.id} y={y} onEdit={() => setEditing(y)} onSchedule={() => {
+                  const live = appts.find(a => a.memberId === y.id && ["proposed", "confirmed", "needs_attention"].includes(a.status));
+                  setScheduling(live ? { youth: y, appt: live, type: live.type } : { youth: y });
+                }} />)}
+                {!rows.length && <tr><td colSpan={COLS.length + 1} style={{ textAlign: "center", color: "var(--text-muted)", padding: 24 }}>No one matches.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Due soon */}
       {dueList.length > 0 && (
         <div className="panel yi-panel">
           <div className="panel-header" style={{ flexWrap: "wrap", gap: 8 }}>
             <div className="panel-title">Due in the next {data.settings.dueSoonDays} days <span className="badge yi-badge">{dueList.length}</span></div>
+            <button className="btn btn-ghost" style={{ marginLeft: "auto" }} onClick={() => setDueOpen(o => !o)}>{dueOpen ? "Hide list" : "Show list"}</button>
             <button className="btn btn-gold" disabled={busy === "bulk"} onClick={() => { if (window.confirm(`Propose the best open time for all ${dueList.length}? Each gets a tentative hold on the calendar, emails go out now, and texts are queued for you to send.`)) proposeAll(); }}>
               {busy === "bulk" ? <span className="spinner" /> : null} Propose times for all
             </button>
           </div>
-          <div className="panel-body">
+          {dueOpen && <div className="panel-body">
             {dueList.slice().sort((a, b) => a.next.due.localeCompare(b.next.due)).map(y => (
               <div key={y.id} className="yi-line">
                 <div style={{ flex: 1 }}><b>{y.name}</b> <span className="yi-muted">· {TYPE[y.next.type]}{y.bishopOnly || y.next.type === "annual" ? " (bishop)" : " (counselor)"} · {y.next.never ? "no interview on record" : `${y.next.overdue ? "overdue since" : "due"} ${fmtDate(y.next.due)}`}</span></div>
                 <button className="btn btn-outline" onClick={() => setScheduling({ youth: y })}>Schedule</button>
               </div>
             ))}
-          </div>
+          </div>}
         </div>
       )}
 
@@ -283,38 +317,6 @@ export default function YouthInterviews({ api, user }) {
                 <button className="btn btn-outline" onClick={() => act(`u-${u.id}`, () => post(`/youth/${u.youth.id}/updates/${u.id}/entered`), "Marked as entered")}>Entered in LCR</button>
               </div>
             ))}
-          </div>
-        </div>
-      )}
-
-      {/* Table */}
-      {youth.length > 0 && (
-        <div className="panel">
-          <div className="panel-header" style={{ flexWrap: "wrap", gap: 10 }}>
-            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-              {FILTERS.map(f => (
-                <button key={f.id} className={`btn ${filter === f.id ? "btn-outline" : "btn-ghost"}`} style={{ padding: "4px 10px", fontSize: 10, ...(filter === f.id ? { color: "var(--gold)", borderColor: "var(--gold-dim)" } : {}) }} onClick={() => setFilter(f.id)}>
-                  {f.label} <span style={{ opacity: 0.6, marginLeft: 4 }}>{counts[f.id]}</span>
-                </button>
-              ))}
-            </div>
-            <input className="input" placeholder="Search youth or parent…" value={search} onChange={e => setSearch(e.target.value)} style={{ maxWidth: 240 }} />
-          </div>
-          <div className="yi-legend"><span className="yi-sw ym" /> Young men <span className="yi-sw yw" /> Young women <span className="yi-sw in" /> Inactive / less active <span className="yi-sw up" /> Updated by family</div>
-          <div style={{ overflowX: "auto" }}>
-            <table className="yi-table">
-              <thead><tr>
-                {COLS.map(c => <th key={c.key} onClick={() => setSort(s => ({ key: c.key, dir: s.key === c.key && s.dir === "asc" ? "desc" : "asc" }))}>{c.label}{sort.key === c.key ? (sort.dir === "asc" ? " ▲" : " ▼") : ""}</th>)}
-                <th />
-              </tr></thead>
-              <tbody>
-                {rows.map(y => <Row key={y.id} y={y} onEdit={() => setEditing(y)} onSchedule={() => {
-                  const live = appts.find(a => a.memberId === y.id && ["proposed", "confirmed", "needs_attention"].includes(a.status));
-                  setScheduling(live ? { youth: y, appt: live, type: live.type } : { youth: y });
-                }} />)}
-                {!rows.length && <tr><td colSpan={COLS.length + 1} style={{ textAlign: "center", color: "var(--text-muted)", padding: 24 }}>No one matches.</td></tr>}
-              </tbody>
-            </table>
           </div>
         </div>
       )}
