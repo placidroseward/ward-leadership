@@ -43,15 +43,22 @@ export const withIds = (items) => items.map(({ type, name, detail }) => ({ id: n
 // ─── Reading the sheet ────────────────────────────────────────────────────────
 const isBlank = (v) => !String(v || "").trim() || /^n\/?a$/i.test(String(v).trim());
 export const hymnDisplay = (v) => (isBlank(v) ? null : String(v).trim());
-export const isFastSunday = (row) => /fast sunday/i.test(row["Topic"] || "") || /^n\/a$/i.test(row["Speaker1"] || "");
-export const isStakeConference = (row) => /stake conference/i.test(row["Topic"] || "");
+const SPEAKER_COLS = ["Speaker1", "Speaker2", "Speaker 3", "Speaker 4"];
+// "N/A" as the first speaker only means there's no youth speaker, unless the
+// row has no topic and no other speakers either.
+export const isFastSunday = (row) => /\bfast\b/i.test(row["Topic"] || "")
+  || (/^n\/?a$/i.test(row["Speaker1"] || "") && !(row["Topic"] || "").trim() && SPEAKER_COLS.slice(1).every(c => isBlank(row[c])));
+// No sacrament meeting: stake or general conference.
+export const isNoMeeting = (row) => /\b(stake|general) conf/i.test(row["Topic"] || "");
 
 // "Asher Larsen- Christ's mission" → name + topic. A plain hyphen only counts
 // as the separator when there's a space beside it, so "Mary Smith-Jones" stays
 // whole.
+const NO_SPEAKER = /^(n\/?a|no (youth )?speakers?)$/i;
 export function parseNameTopic(v) {
-  if (isBlank(v)) return null;
+  if (isBlank(v) || NO_SPEAKER.test(String(v).trim())) return null;
   const s = String(v).trim();
+  if (/^https?:/i.test(s)) return { name: s, topic: null };
   const m = s.match(/^(.+?)(?:\s+[-–—:]+\s*|[-–—:]+\s+|[–—:]+)(.+)$/);
   return m ? { name: m[1].trim(), topic: m[2].trim() } : { name: s, topic: null };
 }
@@ -97,7 +104,7 @@ export function inferSundayYear(cells, thisYear) {
   return [thisYear, thisYear + 1, thisYear - 1].reduce((best, y) => (score(y) > score(best) ? y : best));
 }
 
-const headerRowIndex = (values) => values.findIndex(r => r.some(c => /^(opening prayer|invocation)$/i.test(String(c || "").trim())));
+export const headerRowIndex = (values) => values.findIndex(r => r.some(c => /^(opening prayer|invocation)$/i.test(String(c || "").trim())));
 
 // A meeting tab's grid → one object per Sunday, keyed by column heading.
 export function rowsFromGrid(values, year) {
@@ -113,16 +120,137 @@ export function rowsFromGrid(values, year) {
   }).filter(Boolean);
 }
 
+export const sundayRowIndex = (values, year, sundayKey) => values.findIndex((r, i) => i > headerRowIndex(values) && parseSheetDate(cleanDateCell(r[0]), year) === sundayKey);
+
 // Where a Sunday's custom program goes in its tab: the "Custom Program" column,
 // or the first unused column on the right if there isn't one yet.
 export const CUSTOM_COLUMN = "Custom Program";
 export function customCellPosition(values, year, sundayKey) {
   const h = headerRowIndex(values);
   if (h < 0) return null;
-  const row = values.findIndex((r, i) => i > h && parseSheetDate(cleanDateCell(r[0]), year) === sundayKey);
+  const row = sundayRowIndex(values, year, sundayKey);
   if (row < 0) return null;
   const found = values[h].findIndex(c => String(c || "").trim().toLowerCase() === CUSTOM_COLUMN.toLowerCase());
   return { headerRow: h, row, col: found >= 0 ? found : Math.max(...values.map(r => r.length)), needsHeader: found < 0 };
+}
+
+// ─── Planner ──────────────────────────────────────────────────────────────────
+// The table's columns, in the spreadsheet's order. Everything typed in the
+// planner goes straight to that column in the sheet.
+export const PLAN_FIELDS = [
+  { key: "conducting", label: "Conducting", col: "Conducting", kind: "person" },
+  { key: "presiding", label: "Presiding", col: "Presiding" },
+  { key: "getting", label: "Getting Speakers", col: "Getting Speaker", kind: "person" },
+  { key: "topic", label: "Topic", col: "Topic" },
+  { key: "organ", label: "Organ", col: "Organ" },
+  { key: "chorister", label: "Conducting Music", col: "Conducting Music" },
+  { key: "prelude", label: "Prelude", col: "Prelude" },
+  { key: "openingHymn", label: "Opening Hymn", col: "Opening Hymn" },
+  { key: "openingPrayer", label: "Opening Prayer", col: "Opening Prayer" },
+  { key: "sacramentHymn", label: "Sacrament Hymn", col: "Sacrament Hymn" },
+  { key: "speaker1", label: "Speaker 1 (youth)", col: "Speaker1", kind: "speaker" },
+  { key: "speaker2", label: "Speaker 2", col: "Speaker2", kind: "speaker" },
+  { key: "special", label: "Special # / Rest Hymn", col: "Special #/Rest Hymn", kind: "slot" },
+  { key: "speaker3", label: "Speaker 3", col: "Speaker 3", kind: "speaker" },
+  { key: "speaker4", label: "Speaker 4", col: "Speaker 4", kind: "speaker" },
+  { key: "closingHymn", label: "Closing Hymn", col: "Closing Hymn" },
+  { key: "closingPrayer", label: "Benediction", col: "Benediction" },
+];
+export const PLAN_COLS = new Set(PLAN_FIELDS.map(f => f.col));
+export const PROGRAM_COLS = PLAN_FIELDS.filter(f => f.kind === "speaker" || f.kind === "slot").map(f => f.col);
+
+export const WEEK_TYPES = {
+  regular: { label: "Regular" },
+  fast: { label: "Fast Sunday", topic: "Fast Sunday" },
+  highCouncil: { label: "High Council", topic: "High Council" },
+  special: { label: "Special program" },
+  stake: { label: "Stake Conference", topic: "Stake Conference" },
+  general: { label: "General Conference", topic: "General Conference" },
+};
+export function weekType(row, hasProgram) {
+  const t = row["Topic"] || "";
+  if (hasProgram) return "special";
+  if (/\bgeneral conf/i.test(t)) return "general";
+  if (/\bstake conf/i.test(t)) return "stake";
+  if (isFastSunday(row)) return "fast";
+  if (/\bhigh council/i.test(t)) return "highCouncil";
+  return "regular";
+}
+
+// Sheet changes that turn a Sunday into another type. The topic carries the
+// type in the sheet, so the app and the sheet always agree.
+export function typeChanges(row, type) {
+  const topic = (row["Topic"] || "").trim();
+  const from = weekType(row, false);
+  const plain = from === "regular" ? topic : from === "highCouncil" ? topic.replace(/^high council\s*[-:]?\s*/i, "") : "";
+  const out = {};
+  if (type === "highCouncil") out["Topic"] = plain ? `High Council - ${plain}` : "High Council";
+  else out["Topic"] = WEEK_TYPES[type].topic || plain;
+  if (["fast", "stake", "general"].includes(type)) for (const c of PROGRAM_COLS) if ((row[c] || "").trim()) out[c] = "";
+  return Object.entries(out).filter(([col, value]) => value !== (row[col] || "").trim()).map(([col, value]) => ({ col, value }));
+}
+
+const PLACEHOLDER = /^(tbd|tba|\?+)$/i;
+export const splitSpeaker = (cell) => {
+  const raw = String(cell || "").trim();
+  if (NO_SPEAKER.test(raw)) return { name: raw, topic: "" };
+  const p = parseNameTopic(raw);
+  return p ? { name: PLACEHOLDER.test(p.name) ? "" : p.name, topic: p.topic || "" } : { name: "", topic: "" };
+};
+export const joinSpeaker = (name, topic) => {
+  const n = name.trim(), t = topic.trim();
+  return t ? `${n || "TBD"} - ${t}` : n;
+};
+export const isSlotOpen = (cell) => !splitSpeaker(cell).name;
+
+// Which speakers a Sunday still needs from the ward. "N/A" for the youth
+// speaker counts as settled; the High Council brings its own adult speakers.
+export function openSlots(row, hasProgram) {
+  const type = weekType(row, hasProgram);
+  if (!["regular", "highCouncil"].includes(type) || /\bprogram\b/i.test(row["Topic"] || "")) return [];
+  return [1, 2, 3].filter(n => (n === 1 || type === "regular") && isSlotOpen(row[SPEAKER_COLS[n - 1]]));
+}
+
+// "Bishop Cole", "Nate Cole" and "Brother Cole" are the same person.
+const lastName = (v) => String(v || "").trim().toLowerCase().split(/\s+/).pop();
+export const samePerson = (a, b) => !!lastName(a) && lastName(a) === lastName(b);
+
+// The month's usual person: whoever has the most weeks (the earliest on a tie).
+export function monthDefault(rows, col) {
+  const seen = [];
+  for (const r of rows) {
+    const v = (r[col] || "").trim();
+    if (isBlank(v)) continue;
+    const hit = seen.find(x => samePerson(x.v, v));
+    if (hit) hit.n++; else seen.push({ v, n: 1 });
+  }
+  return seen.reduce((best, x) => (x.n > (best?.n || 0) ? x : best), null)?.v || "";
+}
+export function groupMonths(rows) {
+  const months = [];
+  for (const r of rows) {
+    const key = r.sundayKey.slice(0, 7);
+    if (months[months.length - 1]?.key !== key) months.push({ key, rows: [] });
+    months[months.length - 1].rows.push(r);
+  }
+  return months;
+}
+// Fill blank weeks by continuing the month-by-month rotation. Never replaces
+// a name that's already there.
+export function rotationChanges(rows, col, order, from) {
+  if (!order.length) return [];
+  const out = [];
+  let prev = null;
+  for (const m of groupMonths(rows)) {
+    let who = monthDefault(m.rows, col);
+    if (!who) {
+      const i = order.findIndex(o => samePerson(o, prev));
+      who = order[(i + 1) % order.length];
+    }
+    for (const r of m.rows) if (r.sundayKey >= from && !(r[col] || "").trim()) out.push({ sundayKey: r.sundayKey, col, value: who });
+    prev = who;
+  }
+  return out;
 }
 
 // ─── Custom programs ──────────────────────────────────────────────────────────

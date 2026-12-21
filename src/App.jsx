@@ -39,7 +39,7 @@ const SUBTABS = {
   bishopric: [
     { id: "bishopric-agenda", label: "Agenda Builder" },
     { id: "sacrament-program", label: "Sacrament Program" },
-    { id: "prayer-list", label: "Prayer List" },
+    { id: "prayer-list", label: "Member Assignment List" },
     { id: "member-callings", label: "Member Callings" },
     { id: "youth-interviews", label: "Youth Interviews" },
     { id: "bishopric-notebook", label: "Notebook" },
@@ -313,8 +313,8 @@ export default function App() {
               }}>
                 <span>
                   ✦ {prayerReminder.lastUploadAt
-                    ? `It's been ${prayerReminder.daysSince} days since the member directory was updated for the Prayer List.`
-                    : "The Prayer List needs a member directory upload."}
+                    ? `It's been ${prayerReminder.daysSince} days since the member directory was updated for the Member Assignment List.`
+                    : "The Member Assignment List needs a member directory upload."}
                 </span>
                 <button className="btn btn-gold" style={{ padding: "4px 12px", fontSize: 10 }}
                   onClick={() => { setTopTab("bishopric"); setSubTab("prayer-list"); }}>

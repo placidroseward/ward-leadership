@@ -4,12 +4,13 @@
 // Calendar (GOOGLE_SERVICE_ACCOUNT_KEY); the spreadsheet must be shared with
 // that service account's email as an Editor.
 import { parseSheetDate, cleanSheetPersonName, formatDisplayDate } from "./prayerList.js";
-import { rowsFromGrid, customCellPosition, CUSTOM_COLUMN } from "./sacramentProgram.js";
+import { rowsFromGrid, customCellPosition, headerRowIndex, sundayRowIndex, CUSTOM_COLUMN } from "./sacramentProgram.js";
 
 export const SPREADSHEET_ID = process.env.SACRAMENT_SHEET_ID || "1MhtUPBuSjRuQ6Y3qcEYqVsnGq5rSfR-coFsy5dGHzqs";
 export const SHEET_URL = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/edit`;
 
 let cachedClient = null;
+export function setSheetsClient(c) { cachedClient = c; }   // for tests
 export function sheetsConfigured() {
   return !!process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
 }
@@ -66,6 +67,7 @@ export function parseMeetingGrid(values, { title, year }) {
   const find = (re) => header.findIndex(h => re.test(h));
   const openIdx = find(/^(opening prayer|invocation)$/i);
   const closeIdx = find(/^(benediction|closing prayer)$/i);
+  const topicIdx = find(/^topic$/i);
   const speakerCols = header
     .map((h, i) => ({ i, m: h.match(/^speaker\s*(\d)/i) }))
     .filter(x => x.m)
@@ -79,7 +81,7 @@ export function parseMeetingGrid(values, { title, year }) {
     const cell = (i) => (i >= 0 ? String(row[i] || "").trim() : "");
     rows.push({
       tab: title, year, rowNumber: r + 1, date,
-      opening: cell(openIdx), closing: cell(closeIdx),
+      opening: cell(openIdx), closing: cell(closeIdx), topic: cell(topicIdx),
       openingCell: openIdx >= 0 ? `${quote(title)}!${colLetter(openIdx)}${r + 1}` : null,
       closingCell: closeIdx >= 0 ? `${quote(title)}!${colLetter(closeIdx)}${r + 1}` : null,
       speakers: speakerCols.map(s => ({ slot: s.slot, raw: cell(s.i), name: cleanSheetPersonName(cell(s.i), { isSpeaker: true }) })).filter(s => s.raw),
@@ -153,12 +155,15 @@ export async function writePrayerListTab(tabName, rows) {
       });
       tab = data.replies[0].addSheet.properties;
     }
-    const header = ["Name", "Gender", "Age", "Birthdate", "Phone Number", "E-mail", "Unable/Unwilling", "Last Prayed", "Days Since Last Prayed", "Do Not Select"];
+    const header = ["Name", "Gender", "Age", "Birthdate", "Phone Number", "E-mail", "Unable/Unwilling", "Last Prayed", "Days Since Last Prayed", "Last Speaking Assignment", "Days Since Last Spoke", "Active", "Do Not Select"];
     const body = rows.map((r, i) => [
       r.name, r.gender, r.age ?? "", r.birthDate ? formatDisplayDate(r.birthDate) : "",
       r.phone || "", r.email || "", r.unable ? "x" : "",
       r.lastPrayed || "",   // ISO so Sheets stores a real date; formatted below
       `=IF(ISNUMBER(H${i + 2}),TODAY()-H${i + 2},"")`,
+      r.lastSpoke || "",
+      `=IF(ISNUMBER(J${i + 2}),TODAY()-J${i + 2},"")`,
+      r.activity?.value === "active" ? "Yes" : r.activity?.value === "inactive" ? "No" : "",
       r.doNotSelect || "",
     ]);
     await sheets.spreadsheets.values.clear({ spreadsheetId: SPREADSHEET_ID, range: `${quote(tabName)}!A:Z` });
@@ -171,13 +176,16 @@ export async function writePrayerListTab(tabName, rows) {
     // Show Last Prayed as "4 Jan 2026" to match the church's date style.
     await sheets.spreadsheets.batchUpdate({
       spreadsheetId: SPREADSHEET_ID,
-      requestBody: { requests: [{
+      requestBody: { requests: [
+        [7, { type: "DATE", pattern: "d mmm yyyy" }], [8, { type: "NUMBER", pattern: "0" }],
+        [9, { type: "DATE", pattern: "d mmm yyyy" }], [10, { type: "NUMBER", pattern: "0" }],
+      ].map(([col, numberFormat]) => ({
         repeatCell: {
-          range: { sheetId: tab.sheetId, startRowIndex: 1, startColumnIndex: 7, endColumnIndex: 8 },
-          cell: { userEnteredFormat: { numberFormat: { type: "DATE", pattern: "d mmm yyyy" } } },
+          range: { sheetId: tab.sheetId, startRowIndex: 1, startColumnIndex: col, endColumnIndex: col + 1 },
+          cell: { userEnteredFormat: { numberFormat } },
           fields: "userEnteredFormat.numberFormat",
         },
-      }] },
+      })) },
     });
     return { written: body.length };
   } catch (err) { throw explain(err); }
@@ -238,6 +246,54 @@ export async function writeCustomProgram(sundayKey, value) {
     await sheets.spreadsheets.values.batchUpdate({
       spreadsheetId: SPREADSHEET_ID,
       requestBody: { valueInputOption: "RAW", data: [...(pos.needsHeader ? [cell(pos.headerRow, CUSTOM_COLUMN)] : []), cell(pos.row, value)] },
+    });
+  } catch (err) { throw explain(err); }
+}
+
+// Save cells typed in the planner. Each change carries what the cell said when
+// the page loaded (`was`); if the sheet says something else now, that change is
+// skipped and reported instead of overwriting it.
+//   changes: [{ sundayKey, col, value, was }] → { saved: [...], conflicts: [...] }
+export async function writeScheduleCells(changes) {
+  const sheets = await client();
+  const tabs = await listTabs();
+  const saved = [], conflicts = [], data = [];
+  try {
+    for (const year of new Set(changes.map(c => +c.sundayKey.slice(0, 4)))) {
+      const mine = changes.filter(c => +c.sundayKey.slice(0, 4) === year);
+      const title = meetingTabName(year, tabs);
+      const values = title ? (await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: quote(title) })).data.values || [] : [];
+      const h = headerRowIndex(values);
+      for (const c of mine) {
+        const col = h < 0 ? -1 : values[h].findIndex(x => String(x || "").trim() === c.col);
+        const row = h < 0 ? -1 : sundayRowIndex(values, year, c.sundayKey);
+        if (col < 0 || row < 0) { conflicts.push({ ...c, missing: true }); continue; }
+        const current = String(values[row][col] ?? "").trim();
+        if (current === c.value) { saved.push(c); continue; }
+        if (current !== c.was) { conflicts.push({ ...c, current }); continue; }
+        data.push({ range: `${quote(title)}!${colLetter(col)}${row + 1}`, values: [[c.value]] });
+        saved.push(c);
+      }
+    }
+    if (data.length) await sheets.spreadsheets.values.batchUpdate({ spreadsheetId: SPREADSHEET_ID, requestBody: { valueInputOption: "RAW", data } });
+  } catch (err) { throw explain(err); }
+  return { saved, conflicts };
+}
+
+// Names and Status from the hand-kept "Sacrament Speakers" and "Youth
+// Speakers" tabs: [{ name: "Last, First", status, youth }]
+export async function readSpeakerStatuses() {
+  const sheets = await client();
+  const tabs = (await listTabs()).filter(t => /^\s*(sacrament|youth) speakers\s*$/i.test(t.title));
+  if (!tabs.length) return [];
+  try {
+    const { data } = await sheets.spreadsheets.values.batchGet({ spreadsheetId: SPREADSHEET_ID, ranges: tabs.map(t => `${quote(t.title)}!A1:Z1000`) });
+    return data.valueRanges.flatMap((vr, i) => {
+      const [head = [], ...rows] = vr.values || [];
+      const at = (re) => head.findIndex(h => re.test(String(h).trim()));
+      const n = at(/^name$/i), st = at(/^status$/i);
+      if (n < 0 || st < 0) return [];
+      return rows.filter(r => r[n] && r[st]).map(r => ({ name: String(r[n]).trim(), status: String(r[st]).trim(), youth: /youth/i.test(tabs[i].title) }));
     });
   } catch (err) { throw explain(err); }
 }

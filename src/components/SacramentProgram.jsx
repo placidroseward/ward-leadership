@@ -1,7 +1,8 @@
 import { useState, useEffect } from "react";
 import {
-  WARD, STAKE, buildPrintHTML, formatSunday, isFastSunday, isStakeConference, resolveProgram, toBusinessArray,
+  WARD, STAKE, buildPrintHTML, formatSunday, isFastSunday, isNoMeeting, resolveProgram, toBusinessArray,
 } from "../lib/sacramentProgram.js";
+import SacramentPlanner from "./SacramentPlanner.jsx";
 import ProgramEditor, { ProgramItems, useCustomProgram } from "./ProgramEditor.jsx";
 
 // Matches the app's mobile breakpoint (App.jsx @media max-width: 768px).
@@ -171,8 +172,8 @@ function ProgramLine({ label, value, hymn }) {
 }
 
 // Opening / Closing Prayer: shows the sheet's name, with a pencil to type any
-// name (a visitor, a child, anyone not on the Prayer List). Saving writes it
-// to the Sacrament Meeting sheet, the same cell the Prayer List fills in.
+// name (a visitor, a child, anyone not on the Member Assignment List). Saving writes it
+// to the Sacrament Meeting sheet, the same cell the Member Assignment List fills in.
 function PrayerLine({ label, value, onSave }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value || "");
@@ -304,6 +305,11 @@ function findUpcomingSunday(rows) {
 export default function SacramentProgram({ api, user }) {
   const [rows, setRows] = useState([]);
   const [meetingTimes, setMeetingTimes] = useState({});
+  const [people, setPeople] = useState([]);
+  const [canWrite, setCanWrite] = useState(false);
+  // "planner" = the whole year in a table; "program" = one Sunday.
+  const [view, setView] = useState(() => { try { return localStorage.getItem("sp_view") || "program"; } catch { return "program"; } });
+  const pickView = (v) => { setView(v); try { localStorage.setItem("sp_view", v); } catch { /* private mode */ } };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [selectedDate, setSelectedDate] = useState(null);
@@ -316,7 +322,8 @@ export default function SacramentProgram({ api, user }) {
     try {
       const res = await fetch(`${api}/api/sacrament/schedule`);
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Failed to fetch spreadsheet");
-      const { rows: parsed, meetingTimes: times } = await res.json();
+      const { rows: parsed, meetingTimes: times, people: who, canWrite: can } = await res.json();
+      setPeople(who || []); setCanWrite(!!can);
       setRows(parsed);
       setMeetingTimes(times || {});
       setLastFetched(new Date());
@@ -460,10 +467,10 @@ export default function SacramentProgram({ api, user }) {
     setPrayerOverrides(next);
   } : null;
   const canEdit = !!user?.permissions?.bishopricEdit;
-  const custom = useCustomProgram(api, selectedDate);
+  const custom = useCustomProgram(api, view === "program" ? selectedDate : null);
   const resolved = selected ? resolveProgram(selected, edits, custom.program) : null;
   const fast = resolved?.fast;
-  const stake = selected && isStakeConference(selected) && !custom.program;
+  const stake = selected && isNoMeeting(selected) && !custom.program;
   const customKeys = new Set(custom.saved.map(p => p.sundayKey));
   const hidden = resolved?.hidden || [];
 
@@ -511,7 +518,19 @@ export default function SacramentProgram({ api, user }) {
   }, {});
 
   return (
-    <div style={{ display: "flex", height: "100%", overflow: "hidden" }}>
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+      <div style={{ display: "flex", gap: 6, padding: "8px 14px", borderBottom: "1px solid var(--border)", background: "var(--surface)", flexShrink: 0 }}>
+        {[["planner", "Planner"], ["program", "Program"]].map(([v, label]) => (
+          <button key={v} className={`btn ${view === v ? "btn-gold" : "btn-outline"}`} aria-pressed={view === v} style={{ minHeight: 40 }} onClick={() => pickView(v)}>{label}</button>
+        ))}
+        {view === "planner" && <button className="btn btn-ghost" onClick={fetchData} title="Reload from the sheet">↺</button>}
+        {view === "planner" && <a className="btn btn-ghost" href={SHEETS_EDIT_URL} target="_blank" rel="noreferrer" style={{ textDecoration: "none" }}>↗ Sheet</a>}
+      </div>
+      {view === "planner" && (rows.length
+        ? <SacramentPlanner api={api} rows={rows} setRows={setRows} people={people} canWrite={canWrite} canEdit={canEdit}
+            programs={custom.saved} reloadPrograms={custom.reloadSaved} onOpen={(k) => { setSelectedDate(k); pickView("program"); }} />
+        : <div style={{ padding: 24, fontSize: 12, color: error ? "var(--danger)" : "var(--text-dim)" }}>{error || "Loading..."}</div>)}
+      {view === "program" && <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
 
       {/* Left: date selector */}
       <div className="scroll" style={{
@@ -561,7 +580,7 @@ export default function SacramentProgram({ api, user }) {
                   {new Date(`${r.sundayKey}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
                   {customKeys.has(r.sundayKey) && <span title="Custom program" style={{ fontSize: 9, color: "var(--gold)", marginLeft: 4 }}>★</span>}
                   {isFastSunday(r) && !customKeys.has(r.sundayKey) && <span style={{ fontSize: 9, color: "var(--text-muted)", marginLeft: 4 }}>F&T</span>}
-                  {isStakeConference(r) && <span style={{ fontSize: 9, color: "var(--text-muted)", marginLeft: 4 }}>SC</span>}
+                  {isNoMeeting(r) && <span style={{ fontSize: 9, color: "var(--text-muted)", marginLeft: 4 }}>Conf.</span>}
                 </div>
               );
             })}
@@ -604,7 +623,7 @@ export default function SacramentProgram({ api, user }) {
                   whiteSpace: isMobile ? "nowrap" : undefined, overflow: "hidden", textOverflow: "ellipsis",
                 }}>{formatSunday(selected.sundayKey)}</div>
                 {toolbarExpanded && fast && <div style={{ fontSize: 11, color: "var(--gold)", marginTop: 2 }}>Fast &amp; Testimony Meeting</div>}
-                {toolbarExpanded && stake && <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>Stake Conference</div>}
+                {toolbarExpanded && stake && <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>{selected["Topic"]}</div>}
                 {toolbarExpanded && serverEdits && <div style={{ fontSize: 10, color: "var(--gold-dim)", marginTop: 2 }}>◈ GroupMe edits applied{serverEdits.lastUpdatedBy ? ` · ${serverEdits.lastUpdatedBy}` : ""}</div>}
               </div>
               {isMobile && !headerOpen && saveStatus && (
@@ -648,7 +667,7 @@ export default function SacramentProgram({ api, user }) {
           <div className="scroll" style={{ flex: 1, padding: isMobile ? 16 : 24 }}>
             {stake ? (
               <div style={{ textAlign: "center", padding: "60px 0", color: "var(--text-muted)" }}>
-                <div style={{ fontFamily: "var(--font-display)", fontSize: 20, marginBottom: 8 }}>Stake Conference</div>
+                <div style={{ fontFamily: "var(--font-display)", fontSize: 20, marginBottom: 8 }}>{selected["Topic"]}</div>
                 <div style={{ fontSize: 12 }}>No sacrament meeting this week.</div>
                 {canEdit && <div style={{ maxWidth: 360, margin: "24px auto 0" }}><ProgramEditor key={selected.sundayKey} row={selected} custom={custom} /></div>}
               </div>
@@ -768,6 +787,7 @@ export default function SacramentProgram({ api, user }) {
           </div>
         </div>
       )}
+      </div>}
     </div>
   );
 }

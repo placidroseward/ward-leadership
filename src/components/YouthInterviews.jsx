@@ -323,7 +323,7 @@ export default function YouthInterviews({ api, user }) {
           {dirUpload.stage === "preview" && (() => { const p = dirUpload.preview; return (<>
             <div>{p.summary.total} members read{p.reportDate ? ` (report from ${fmtDate(p.reportDate)})` : ""}: {p.summary.added} new, {p.summary.unchanged} already here{p.summary.missing ? `, ${p.summary.missing} no longer listed` : ""}.</div>
             {p.warnings?.length > 0 && <div className="yi-muted" style={{ marginTop: 8 }}>{p.warnings.slice(0, 5).map((w, i) => <div key={i}>• {w}</div>)}</div>}
-            <div className="yi-muted" style={{ marginTop: 8 }}>This is the same directory the Prayer List uses; saving updates both.</div>
+            <div className="yi-muted" style={{ marginTop: 8 }}>This is the same directory the Member Assignment List uses; saving updates both.</div>
             <div className="yi-modal-actions"><button className="btn btn-ghost" onClick={() => setDirUpload(null)}>Cancel</button><button className="btn btn-gold" disabled={busy === "dir"} onClick={commitDirectory}>Save directory</button></div>
           </>); })()}
         </Modal>

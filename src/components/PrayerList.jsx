@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import SpeakerSuggestions from "./SpeakerSuggestions.jsx";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
@@ -41,15 +42,21 @@ const COLS = [
   { key: "email", label: "Email" },
   { key: "unable", label: "Unable/Unwilling" },
   { key: "lastPrayed", label: "Last Prayed" },
-  { key: "daysSince", label: "Days Since" },
+  { key: "daysSince", label: "Days Since Last Prayed" },
+  { key: "lastSpoke", label: "Last Speaking Assignment" },
+  { key: "daysSinceSpoke", label: "Days Since Last Spoke" },
+  { key: "activity", label: "Active" },
 ];
 
 const FILTERS = [
-  { id: "eligible", label: "Can be asked" },
+  { id: "eligible", label: "Can be asked to pray" },
   { id: "never", label: "Never prayed" },
+  { id: "neverSpoke", label: "Never spoken" },
   { id: "dns", label: "Do not select" },
   { id: "unable", label: "Unable/Unwilling" },
   { id: "deferred", label: "Deferred" },
+  { id: "inactive", label: "Not active" },
+  { id: "noActivity", label: "Activity not set" },
   { id: "all", label: "Everyone in directory" },
   { id: "gone", label: "Not in directory" },
 ];
@@ -60,6 +67,7 @@ export default function PrayerList({ api, user, onReminderChange }) {
   const [error, setError] = useState(null);
   const [sundays] = useState(() => upcomingSundays());
   const [sunday, setSunday] = useState(() => upcomingSundays()[0]);
+  const [kind, setKind] = useState("pray");
   const [sugg, setSugg] = useState(null);
   const [suggLoading, setSuggLoading] = useState(false);
   const [showMore, setShowMore] = useState(false);
@@ -234,6 +242,9 @@ export default function PrayerList({ api, user, onReminderChange }) {
       else if (!m.inDirectory) return false;
       if (filter === "eligible" && m.doNotSelect.length) return false;
       if (filter === "never" && (m.lastPrayed || m.doNotSelect.length)) return false;
+      if (filter === "neverSpoke" && (m.lastSpoke || m.activity.value === "inactive")) return false;
+      if (filter === "inactive" && m.activity.value !== "inactive") return false;
+      if (filter === "noActivity" && m.activity.value) return false;
       if (filter === "dns" && !m.doNotSelect.length) return false;
       if (filter === "unable" && !m.unable) return false;
       if (filter === "deferred" && !m.deferredUntil) return false;
@@ -244,6 +255,8 @@ export default function PrayerList({ api, user, onReminderChange }) {
     const val = (m) => {
       if (key === "daysSince") return m.lastPrayed ? m.daysSince : Infinity;   // never prayed = longest
       if (key === "lastPrayed") return m.lastPrayed || "";
+      if (key === "daysSinceSpoke") return m.lastSpoke ? m.daysSinceSpoke : Infinity;
+      if (key === "activity") return m.activity.value || "";
       if (key === "unable") return (m.unable ? 2 : 0) + (m.doNotSelect.length ? 1 : 0);
       if (key === "age") return m.age ?? -1;
       return (m[key] ?? "").toString().toLowerCase();
@@ -263,6 +276,9 @@ export default function PrayerList({ api, user, onReminderChange }) {
     return {
       eligible: inDir.filter(x => !x.doNotSelect.length).length,
       never: inDir.filter(x => !x.lastPrayed && !x.doNotSelect.length).length,
+      neverSpoke: inDir.filter(x => !x.lastSpoke && x.activity.value !== "inactive").length,
+      inactive: inDir.filter(x => x.activity.value === "inactive").length,
+      noActivity: inDir.filter(x => !x.activity.value).length,
       dns: inDir.filter(x => x.doNotSelect.length).length,
       unable: inDir.filter(x => x.unable).length,
       deferred: inDir.filter(x => x.deferredUntil).length,
@@ -275,7 +291,7 @@ export default function PrayerList({ api, user, onReminderChange }) {
 
   // ─── Render ─────────────────────────────────────────────────────────────────
   if (error) return <div className="scroll" style={{ flex: 1, padding: 24 }}><div className="panel"><div className="panel-body" style={{ color: "var(--danger)" }}>{error}</div></div></div>;
-  if (!data) return <div style={{ padding: 24, color: "var(--text-muted)" }}><span className="spinner" /> Loading prayer list…</div>;
+  if (!data) return <div style={{ padding: 24, color: "var(--text-muted)" }}><span className="spinner" /> Loading member list…</div>;
 
   const { sheet, directory } = data;
   const reminderDue = data.isOwner && (!directory.lastUploadAt || (Date.now() - Date.parse(directory.lastUploadAt)) / 86400000 >= data.settings.reminderDays);
@@ -288,7 +304,7 @@ export default function PrayerList({ api, user, onReminderChange }) {
       {/* Header */}
       <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 12, flexWrap: "wrap", marginBottom: 16 }}>
         <div>
-          <div style={{ fontFamily: "var(--font-display)", fontSize: 24, letterSpacing: "0.08em", color: "var(--text)" }}>Prayer List</div>
+          <div style={{ fontFamily: "var(--font-display)", fontSize: 24, letterSpacing: "0.08em", color: "var(--text)" }}>Member Assignment List</div>
           <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
             Directory {directory.reportDate ? `from ${fmtDate(directory.reportDate)}` : ""} {directory.lastUploadAt ? `· uploaded ${ago(directory.lastUploadAt)}` : "· not uploaded yet"}
             {sheet.configured && <> · sheet synced {ago(sheet.lastSyncAt)}</>}
@@ -307,7 +323,7 @@ export default function PrayerList({ api, user, onReminderChange }) {
         <Banner tone="warning" action={<button className="btn btn-gold" onClick={() => fileRef.current?.click()}>Upload now</button>}>
           {directory.lastUploadAt
             ? <>It's been {Math.floor((Date.now() - Date.parse(directory.lastUploadAt)) / 86400000)} days since the last member directory upload. Download a fresh Member List PDF from the church website and upload it here.</>
-            : <>Upload the church Member List PDF to build the prayer list.</>}
+            : <>Upload the church Member List PDF to build the Member Assignment List.</>}
         </Banner>
       )}
       {!sheet.configured && (
@@ -342,16 +358,22 @@ export default function PrayerList({ api, user, onReminderChange }) {
           {/* Suggestions */}
           <div className="panel" style={{ marginBottom: 20 }}>
             <div className="panel-header" style={{ flexWrap: "wrap", gap: 8 }}>
-              <div className="panel-title">Suggested for</div>
+              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                <div className="panel-title">Suggested</div>
+                {[["pray", "Prayers"], ["speak", "Speakers"]].map(([k, label]) => (
+                  <button key={k} className={`btn ${kind === k ? "btn-gold" : "btn-outline"}`} aria-pressed={kind === k} style={{ padding: "6px 10px", fontSize: 10 }} onClick={() => setKind(k)}>{label}</button>
+                ))}
+              </div>
               <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                {sundays.map(s => (
+                {(kind === "speak" ? upcomingSundays(13) : sundays).map(s => (
                   <button key={s} className={`btn ${s === sunday ? "btn-gold" : "btn-ghost"}`} style={{ padding: "4px 10px", fontSize: 10 }} onClick={() => setSunday(s)}>{fmtShort(s)}</button>
                 ))}
-                <button className="btn btn-ghost" style={{ padding: "4px 8px" }} onClick={loadSuggestions} title="Refresh">↺</button>
+                <button className="btn btn-ghost" style={{ padding: "4px 8px" }} onClick={() => { loadSuggestions(); setSunday(s => s); }} title="Refresh">↺</button>
               </div>
             </div>
             <div className="panel-body">
-              {suggLoading && !sugg ? <div style={{ color: "var(--text-muted)" }}><span className="spinner" /> Working it out…</div>
+              {kind === "speak" ? <SpeakerSuggestions api={api} sunday={sunday} canEdit={!!user.permissions?.bishopricEdit} onChanged={load} />
+                : suggLoading && !sugg ? <div style={{ color: "var(--text-muted)" }}><span className="spinner" /> Working it out…</div>
                 : sugg?.error ? <div style={{ color: "var(--danger)" }}>{sugg.error}</div>
                 : sugg && <Suggestions s={sugg} busy={busy} showMore={showMore} setShowMore={setShowMore}
                     members={memberOptions} onAcceptName={acceptName}
@@ -370,7 +392,7 @@ export default function PrayerList({ api, user, onReminderChange }) {
               {unmatchedOpen && (
                 <div className="panel-body">
                   <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 12 }}>
-                    These prayer names from the last year don't match anyone in the directory. Link a name to the right person once and it counts from then on, or ignore it if they've moved away.
+                    These names from the last year don't match anyone in the directory. Link a name to the right person once and it counts from then on, or ignore it if they've moved away or were a visiting speaker.
                   </div>
                   {data.unmatched.map(u => (
                     <UnmatchedRow key={u.key} u={u} members={memberOptions} busy={busy === `link-${u.name}`} onLink={linkName} onIgnore={ignoreName} />
@@ -652,10 +674,17 @@ function MemberRow({ m, open, onToggle, onUnable, busy, onPatch, onDefer, onEndD
         </td>
         <td>{m.lastPrayed ? fmtDate(m.lastPrayed) : <span style={{ color: "var(--text-muted)" }}>Never</span>}</td>
         <td>{m.daysSince ?? ""}</td>
+        <td>{m.lastSpoke ? fmtDate(m.lastSpoke) : <span style={{ color: "var(--text-muted)" }}>Never</span>}{m.speakScheduled && <span className="pl-chip gold">Speaking {fmtShort(m.speakScheduled)}</span>}</td>
+        <td>{m.daysSinceSpoke ?? ""}</td>
+        <td title={m.activity.source ? `From: ${m.activity.source}` : "Not set"}>
+          <select className="input" aria-label={`Is ${m.name} active?`} style={{ padding: "4px 24px 4px 8px", width: "auto" }} value={m.activity.value || ""} onChange={e => onPatch({ activity: e.target.value || null }, "Saved")}>
+            <option value="">Not set</option><option value="active">Yes</option><option value="inactive">No</option>
+          </select>
+        </td>
       </tr>
       {open && (
         <tr>
-          <td colSpan={9} style={{ background: "var(--surface2)", whiteSpace: "normal" }}>
+          <td colSpan={COLS.length} style={{ background: "var(--surface2)", whiteSpace: "normal" }}>
             <div className="three-col" style={{ padding: "6px 0" }}>
               <div>
                 <label className="label">Unable/Unwilling note</label>
@@ -684,7 +713,12 @@ function MemberRow({ m, open, onToggle, onUnable, busy, onPatch, onDefer, onEndD
                     <button className="btn btn-outline" style={{ padding: "2px 8px", fontSize: 10 }} onClick={onDefer}>Defer…</button></>}
             </div>
             <div style={{ fontSize: 11, color: "var(--text-dim)", marginTop: 6 }}>
-              <span className="label" style={{ display: "inline", marginRight: 6 }}>History</span>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 16, marginBottom: 6 }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, minHeight: 36 }}><input type="checkbox" checked={m.unableSpeak} onChange={e => onPatch({ unableSpeak: e.target.checked }, "Saved")} />Won't speak (can still be asked to pray)</label>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, minHeight: 36 }}><input type="checkbox" checked={m.stakeCalling} disabled={m.stakeFromReport} onChange={e => onPatch({ stakeCalling: e.target.checked }, "Saved")} />Stake Presidency or High Council{m.stakeFromReport ? " (from Member Callings)" : ""}</label>
+              </div>
+              <div style={{ marginBottom: 6 }}><span className="label" style={{ display: "inline", marginRight: 6 }}>Talks</span>{m.talks.length ? m.talks.map(fmtDate).join(" · ") : "No talks on record since 2020"}</div>
+              <span className="label" style={{ display: "inline", marginRight: 6 }}>Prayers</span>
               {m.history.length ? m.history.map(h => `${fmtDate(h.date)} (${h.role === "opening" ? "opening" : "closing"})`).join(" · ") : "No prayers on record since 2020"}
             </div>
           </td>
@@ -846,7 +880,7 @@ function SettingsModal({ data, onClose, onSave }) {
   return (
     <div className="pl-modal-bg" onClick={e => e.target === e.currentTarget && onClose()}>
       <div className="panel pl-modal">
-        <div className="panel-header"><div className="panel-title">Prayer List settings</div><button className="btn btn-ghost" onClick={onClose}>✕</button></div>
+        <div className="panel-header"><div className="panel-title">Member Assignment List settings</div><button className="btn btn-ghost" onClick={onClose}>✕</button></div>
         <div className="panel-body">
           <div className="two-col">
             <div className="field"><label className="label">Youngest age to ask</label><input className="input" type="number" value={f.minAge} onChange={set("minAge")} /></div>
