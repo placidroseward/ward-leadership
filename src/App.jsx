@@ -11,6 +11,7 @@ import SacramentProgram from "./components/SacramentProgram.jsx";
 import WardCalendar from "./components/WardCalendar.jsx";
 import PrayerList from "./components/PrayerList.jsx";
 import MemberCallings from "./components/MemberCallings.jsx";
+import YouthInterviews from "./components/YouthInterviews.jsx";
 import HomeWorkspace, { Restricted } from "./components/HomeWorkspace.jsx";
 import VerificationRequests from "./components/VerificationRequests.jsx";
 
@@ -40,6 +41,7 @@ const SUBTABS = {
     { id: "sacrament-program", label: "Sacrament Program" },
     { id: "prayer-list", label: "Prayer List" },
     { id: "member-callings", label: "Member Callings" },
+    { id: "youth-interviews", label: "Youth Interviews" },
     { id: "bishopric-notebook", label: "Notebook" },
   ],
 };
@@ -387,6 +389,7 @@ export default function App() {
               {topTab === "bishopric" && subTab === "sacrament-program" && <SacramentProgram api={API} user={user} />}
               {topTab === "bishopric" && subTab === "prayer-list" && <PrayerList api={API} user={user} onReminderChange={checkPrayerReminder} />}
               {topTab === "bishopric" && subTab === "member-callings" && <MemberCallings api={API} user={user} onAlertsChange={setCallingsOverdue} />}
+              {topTab === "bishopric" && subTab === "youth-interviews" && <YouthInterviews api={API} user={user} />}
               {topTab === "bishopric" && subTab === "bishopric-notebook" && (
                 <div style={{ padding: 32, maxWidth: 640 }}>
                   <div style={{ fontSize: 10, letterSpacing: "0.15em", textTransform: "uppercase", color: "var(--text-muted)", fontFamily: "var(--font-mono)", marginBottom: 16 }}>
