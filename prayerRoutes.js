@@ -10,6 +10,7 @@ import { randomUUID } from "crypto";
 import { getAll, getById, insert, update, remove, replaceAll } from "./src/lib/storage.js";
 import * as L from "./src/lib/prayerList.js";
 import * as S from "./src/lib/prayerSheet.js";
+import { programSpeakers } from "./src/lib/sacramentProgram.js";
 import { canSeeBishopric } from "./security/permissions.js";
 
 const MEMBERS = "prayerMembers";
@@ -125,6 +126,10 @@ export function syncFromSheet() {
         return null;
       };
 
+      // A custom program replaces the sheet's speaker columns for its Sunday.
+      const customSpeakers = new Map(getAll("sacramentPrograms").map(p => [p.sundayKey,
+        programSpeakers(p).map(sp => ({ ...sp, name: L.cleanSheetPersonName(sp.raw, { isSpeaker: true }) }))]));
+
       const meetings = rows.map(r => {
         const out = { ...r };
         for (const role of ["opening", "closing"]) {
@@ -136,7 +141,7 @@ export function syncFromSheet() {
             history.get(id).push({ date: r.date, role, tab: r.tab });
           }
         }
-        out.speakers = r.speakers.map(s => {
+        out.speakers = (customSpeakers.get(r.date) || r.speakers).map(s => {
           // "Tyler Petersen-Humility": if the whole thing doesn't match, try
           // the part before a hyphen (a topic typed without spaces).
           let hit = s.name ? match(s.name) : null;
