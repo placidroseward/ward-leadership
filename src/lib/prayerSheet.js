@@ -4,6 +4,7 @@
 // Calendar (GOOGLE_SERVICE_ACCOUNT_KEY); the spreadsheet must be shared with
 // that service account's email as an Editor.
 import { parseSheetDate, cleanSheetPersonName, formatDisplayDate } from "./prayerList.js";
+import { rowsFromGrid, customCellPosition, CUSTOM_COLUMN } from "./sacramentProgram.js";
 
 export const SPREADSHEET_ID = process.env.SACRAMENT_SHEET_ID || "1MhtUPBuSjRuQ6Y3qcEYqVsnGq5rSfR-coFsy5dGHzqs";
 export const SHEET_URL = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/edit`;
@@ -41,7 +42,7 @@ const MEETING_TAB_RE = /^\s*(\d{4})\s+Sacrament\s+(Meeting|Mtg)\b/i;
 export async function listTabs() {
   const sheets = await client();
   try {
-    const { data } = await sheets.spreadsheets.get({ spreadsheetId: SPREADSHEET_ID, fields: "sheets.properties(title,sheetId)" });
+    const { data } = await sheets.spreadsheets.get({ spreadsheetId: SPREADSHEET_ID, fields: "sheets.properties(title,sheetId,gridProperties.columnCount)" });
     return data.sheets.map(s => s.properties);
   } catch (err) { throw explain(err); }
 }
@@ -189,6 +190,54 @@ export async function writePrayerCell(a1, value) {
     await sheets.spreadsheets.values.update({
       spreadsheetId: SPREADSHEET_ID, range: a1, valueInputOption: "RAW",
       requestBody: { values: [[value]] },
+    });
+  } catch (err) { throw explain(err); }
+}
+
+// ─── Sacrament Program ────────────────────────────────────────────────────────
+// Full rows for the current year's tab onward (last year's stays through early
+// February, so a program from Christmas can still be opened in January).
+export async function readMeetingSchedule(today) {
+  const sheets = await client();
+  const from = new Date(Date.parse(`${today}T00:00:00Z`) - 40 * 86400000).getUTCFullYear();
+  const tabs = (await listTabs())
+    .map(t => ({ title: t.title, year: +(t.title.match(MEETING_TAB_RE)?.[1] || 0) }))
+    .filter(t => t.year >= from)
+    .sort((a, b) => a.year - b.year);
+  if (!tabs.length) return [];
+  try {
+    const { data } = await sheets.spreadsheets.values.batchGet({
+      spreadsheetId: SPREADSHEET_ID, ranges: tabs.map(t => `${quote(t.title)}!A1:AD200`), valueRenderOption: "FORMATTED_VALUE",
+    });
+    return data.valueRanges.flatMap((vr, i) => rowsFromGrid(vr.values || [], tabs[i].year));
+  } catch (err) { throw explain(err); }
+}
+
+// Put a plain-text copy of a custom program in its Sunday's row (blank clears
+// it). The column is added on the far right the first time it's needed.
+export async function writeCustomProgram(sundayKey, value) {
+  const sheets = await client();
+  const year = +sundayKey.slice(0, 4);
+  const tabs = await listTabs();
+  const title = meetingTabName(year, tabs);
+  if (!title) throw new Error(`No "${year} Sacrament Meeting" tab found`);
+  const tab = tabs.find(t => t.title === title);
+  try {
+    const { data } = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: quote(title) });
+    const pos = customCellPosition(data.values || [], year, sundayKey);
+    if (!pos) throw new Error(`${title}: no row for ${sundayKey}`);
+    if (pos.needsHeader && !value) return;
+    const missing = pos.col + 1 - (tab.gridProperties?.columnCount || 0);
+    if (missing > 0) {
+      await sheets.spreadsheets.batchUpdate({
+        spreadsheetId: SPREADSHEET_ID,
+        requestBody: { requests: [{ appendDimension: { sheetId: tab.sheetId, dimension: "COLUMNS", length: missing } }] },
+      });
+    }
+    const cell = (row, v) => ({ range: `${quote(title)}!${colLetter(pos.col)}${row + 1}`, values: [[v]] });
+    await sheets.spreadsheets.values.batchUpdate({
+      spreadsheetId: SPREADSHEET_ID,
+      requestBody: { valueInputOption: "RAW", data: [...(pos.needsHeader ? [cell(pos.headerRow, CUSTOM_COLUMN)] : []), cell(pos.row, value)] },
     });
   } catch (err) { throw explain(err); }
 }
