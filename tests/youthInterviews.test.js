@@ -119,6 +119,7 @@ const users = [
   { id: "u-bishop", firstName: "Sam", lastName: "Sample", email: "bishop@example.test", calling: "Bishop", orgKey: "bishopric", role: "admin", gender: "brother" },
   { id: "u-c1", firstName: "Chris", lastName: "Test", email: "c1@example.test", calling: "First Counselor", orgKey: "bishopric", role: "user", gender: "brother" },
   { id: "u-c2", firstName: "Pat", lastName: "Demo", email: "c2@example.test", calling: "Second Counselor", orgKey: "bishopric", role: "user", gender: "brother" },
+  { id: "u-aes", firstName: "Lee", lastName: "Mock", email: "aes@example.test", calling: "Assistant Executive Secretary", orgKey: "asst_exec_secretary", role: "user", gender: "brother" },
   { id: "u-rs", firstName: "Jo", lastName: "Fake", email: "rs@example.test", calling: "Relief Society President", orgKey: "relief_society", role: "user" },
 ];
 const member = (id, last, first, gender, birthDate, extra = {}) => ({
@@ -263,4 +264,43 @@ test("declining releases the hold; the public page can't be used across appointm
   assert.equal(db().youthAppointments.find(a => a.id === p.data.appointment.id).status, "declined");
   assert.equal(db().calendarEvents.find(e => e.youthApptId === p.data.appointment.id), undefined);
   assert.equal((await client()("GET", "/i/not-a-real-token-at-all-xx")).status, 404);
+});
+
+// ─── Assistant Executive Secretary ───────────────────────────────────────────
+test("assistant executive secretary: runs Youth Interviews, views the rest read-only", async () => {
+  const a = await login("aes@example.test");
+  const me = (await a("GET", "/api/auth/me")).data.user;
+  assert.equal(me.position, "assistant_executive_secretary");
+  assert.equal(me.title, "Brother Mock");
+  assert.deepEqual(
+    { b: me.permissions.bishopric, edit: me.permissions.bishopricEdit, nb: me.permissions.bishopricNotebook, yi: me.permissions.youthInterviews, users: me.permissions.viewUsers, wc: me.permissions.wardCouncil, admin: me.permissions.admin },
+    { b: true, edit: false, nb: false, yi: true, users: true, wc: false, admin: false });
+  assert.deepEqual(me.permissions.calendars.sort(), ["bishop_appointments", "counselor", "ward"]);
+
+  // Youth Interviews: full use.
+  assert.equal((await a("GET", "/api/youth-interviews")).status, 200);
+  assert.equal((await a("PATCH", "/api/youth-interviews/youth/m-kid", { notes: "from the assistant" })).status, 200);
+  const sug = await a("POST", "/api/youth-interviews/youth/m-kid/suggest", {});
+  assert.equal(sug.status, 200, JSON.stringify(sug.data));
+  // The directory upload the Youth Interviews tab offers is allowed (400 = no file, not 403).
+  assert.equal((await a("POST", "/api/prayer-list/directory/preview", {})).status, 400);
+
+  // Other Bishopric pages: read yes, change no.
+  assert.equal((await a("GET", "/api/prayer-list")).status, 200);
+  assert.equal((await a("GET", "/api/sacrament/edits/2027-01-03")).status, 200);
+  const w = await a("PUT", "/api/sacrament/edits/2027-01-03", { openingPrayer: "x" });
+  assert.equal(w.status, 403); assert.match(w.data.error, /view this page but not change it/);
+  assert.equal((await a("POST", "/api/prayer-list/sync", {})).status, 403);
+  // No Bishopric Notebook, no Ward Council.
+  assert.equal((await a("GET", "/api/config/bishopric_onenote_url")).status, 403);
+  assert.equal((await a("GET", "/api/goals")).status, 403);
+
+  // Users: list yes, change no.
+  assert.equal((await a("GET", "/api/users")).status, 200);
+  assert.equal((await a("POST", "/api/users", { firstName: "N", email: "n@example.test" })).status, 403);
+  assert.equal((await a("PUT", "/api/users/u-rs", { calling: "x" })).status, 403);
+
+  // Full Bishopric still has the notebook; everyone else still can't list users.
+  assert.equal((await (await login("es@example.test"))("GET", "/api/config/bishopric_onenote_url")).status, 200);
+  assert.equal((await (await login("rs@example.test"))("GET", "/api/users")).status, 403);
 });

@@ -272,7 +272,7 @@ function SacramentTimeSettings({ api, currentUser }) {
   );
 }
 
-export default function UserManager({ api, currentUser }) {
+export default function UserManager({ api, currentUser, readOnly = false }) {
   const [users, setUsers] = useState([]);
   const [orgs, setOrgs] = useState([]);
   const [form, setForm] = useState({
@@ -290,7 +290,7 @@ export default function UserManager({ api, currentUser }) {
 
   useEffect(() => {
     load();
-    fetch(`${api}/api/orgs`, {})
+    if (!readOnly) fetch(`${api}/api/orgs`, {})
       .then(r => r.json()).then(data => { if (Array.isArray(data)) setOrgs(data); })
       .catch(() => {});
   }, []);
@@ -329,16 +329,16 @@ export default function UserManager({ api, currentUser }) {
           onSave={load} onClose={() => setEditingUser(null)}
         />
       )}
-      <div style={{ fontFamily: "var(--font-display)", fontSize: 20, color: "var(--text)", marginBottom: 6 }}>User Management</div>
+      <div style={{ fontFamily: "var(--font-display)", fontSize: 20, color: "var(--text)", marginBottom: 6 }}>{readOnly ? "Users" : "User Management"}</div>
       <div style={{ fontSize: 12, color: "var(--text-dim)", marginBottom: 24 }}>
-        Access is decided by the server from each person's organization and calling. Everyone sees the same four tabs; areas outside their calling stay locked.
+        {readOnly ? "View only — an administrator makes changes here." : "Access is decided by the server from each person's organization and calling. Everyone sees the same four tabs; areas outside their calling stay locked."}
       </div>
 
-      <SecurityPanel api={api} />
+      {!readOnly && <SecurityPanel api={api} />}
 
-        <SacramentTimeSettings api={api} currentUser={currentUser} />      
-        {/* Add user form */}
-      <div style={{ background: "var(--surface2)", border: "1px solid var(--border)", borderRadius: "var(--radius-lg)", padding: 20, marginBottom: 24 }}>
+      {!readOnly && <SacramentTimeSettings api={api} currentUser={currentUser} />}
+      {/* Add user form */}
+      {!readOnly && <div style={{ background: "var(--surface2)", border: "1px solid var(--border)", borderRadius: "var(--radius-lg)", padding: 20, marginBottom: 24 }}>
         <div style={{ fontFamily: "var(--font-display)", fontSize: 15, color: "var(--text)", marginBottom: 14 }}>Add New User</div>
         <div className="two-col" style={{ marginBottom: 12 }}>
           <div>
@@ -388,12 +388,12 @@ export default function UserManager({ api, currentUser }) {
             {orgs.map(o => <option key={o.key} value={o.key}>{o.name}</option>)}
           </select>
           <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 4 }}>
-            Bishopric, Executive Secretary, and Ward Clerk orgs can open Bishopric. Every council organization can open Ward Council (including Mission Plan).
+            Bishopric, Executive Secretary, and Ward Clerk orgs can open Bishopric. Assistant Executive Secretary runs Youth Interviews, sees the rest of Bishopric (except the Notebook) and Users read-only, and has no Ward Council. Every council organization can open Ward Council (including Mission Plan).
           </div>
         </div>
         {msg && <div style={{ fontSize: 11, color: msg.startsWith("Error") ? "var(--danger)" : "var(--success)", marginBottom: 10 }}>{msg}</div>}
         <button className="btn btn-gold" onClick={add}>Add User</button>
-      </div>
+      </div>}
 
       {/* Users list */}
       <div style={{ fontFamily: "var(--font-display)", fontSize: 15, color: "var(--text)", marginBottom: 12 }}>
@@ -449,11 +449,11 @@ export default function UserManager({ api, currentUser }) {
             }}>
               {u.role || "user"}
             </span>
-            <button className="btn btn-ghost" style={{ fontSize: 10, padding: "3px 8px" }}
+            {!readOnly && <button className="btn btn-ghost" style={{ fontSize: 10, padding: "3px 8px" }}
               onClick={() => setEditingUser(u)}>
               ✎ Edit
-            </button>
-            {u.id !== currentUser.id && (
+            </button>}
+            {!readOnly && u.id !== currentUser.id && (
               <button className="btn btn-ghost" style={{ fontSize: 10, padding: "3px 8px", color: "var(--danger)" }}
                 onClick={() => remove(u.id)}>
                 Remove

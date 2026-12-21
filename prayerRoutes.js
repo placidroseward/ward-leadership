@@ -10,6 +10,7 @@ import { randomUUID } from "crypto";
 import { getAll, getById, insert, update, remove, replaceAll } from "./src/lib/storage.js";
 import * as L from "./src/lib/prayerList.js";
 import * as S from "./src/lib/prayerSheet.js";
+import { canSeeBishopric } from "./security/permissions.js";
 
 const MEMBERS = "prayerMembers";
 const DECLINES = "prayerDeclines";
@@ -41,7 +42,7 @@ function userFrom(req) {
 }
 function requireBishopricTab(req, res, next) {
   const u = userFrom(req);
-  if (!u || !(u.role === "admin" || BISHOPRIC_TAB_ORGS.has(u.orgKey))) {
+  if (!canSeeBishopric(u)) {
     return res.status(403).json({ error: "Bishopric access required" });
   }
   req.user = u;

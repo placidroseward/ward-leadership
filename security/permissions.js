@@ -7,8 +7,20 @@ export const COUNCIL_ORGS = new Set([
   "young_women", "primary", "sunday_school", "ward_mission",
 ]);
 
+// Assistant Executive Secretary: runs Youth Interviews; can look at (not
+// change) the rest of the Bishopric tab except its Notebook, and can look at
+// (not change) Users. No Ward Council.
+export const ASST_EXEC_ORG = "asst_exec_secretary";
+
 export const isAdmin = (u) => !!u && u.role === "admin";
-export const canSeeBishopric = (u) => !!u && (isAdmin(u) || BISHOPRIC_ORGS.has(u.orgKey));
+export const isAsstExec = (u) => !!u && !isAdmin(u) && u.orgKey === ASST_EXEC_ORG;
+// Full Bishopric access (view and change everything there).
+export const canEditBishopric = (u) => !!u && (isAdmin(u) || BISHOPRIC_ORGS.has(u.orgKey));
+// May open the Bishopric tab at all (read-only for the assistant).
+export const canSeeBishopric = (u) => canEditBishopric(u) || isAsstExec(u);
+export const canManageYouthInterviews = (u) => canSeeBishopric(u);
+export const canSeeBishopricNotebook = (u) => canEditBishopric(u);
+export const canViewUsers = (u) => isAdmin(u) || isAsstExec(u);
 export const canSeeWardCouncil = (u) => !!u && (isAdmin(u) || COUNCIL_ORGS.has(u.orgKey));
 
 // Who may issue a manual (Executive Secretary) verification approval. Never a
@@ -19,10 +31,12 @@ export const canApproveVerification = (u) =>
 
 // ─── Position (derived from the calling text + org) ─────────────────────────
 // Returns one of: bishop, first_counselor, second_counselor, counselor,
-// executive_secretary, ward_clerk, auxiliary_president, member.
+// assistant_executive_secretary, executive_secretary, ward_clerk,
+// auxiliary_president, member.
 export function positionOf(u) {
   if (!u) return "member";
   const c = String(u.calling || "").toLowerCase().replace(/\s+/g, " ").trim();
+  if (u.orgKey === ASST_EXEC_ORG || (u.orgKey !== "exec_secretary" && /assistant executive secretary/.test(c))) return "assistant_executive_secretary";
   if (u.orgKey === "exec_secretary" || /executive secretary/.test(c)) return "executive_secretary";
   if (u.orgKey === "ward_clerk" || /\bclerk\b/.test(c)) return "ward_clerk";
   const inBishopric = u.orgKey === "bishopric" || /bishop/.test(c);
@@ -68,6 +82,7 @@ export const CALENDARS = [
 export const CALENDAR_ACCESS = {
   bishop: ["bishop_appointments", "counselor", "ward"],
   executive_secretary: ["bishop_appointments", "counselor", "ward"],
+  assistant_executive_secretary: ["bishop_appointments", "counselor", "ward"],
   first_counselor: ["counselor", "ward"],
   second_counselor: ["counselor", "ward"],
   counselor: ["counselor", "ward"],
@@ -92,6 +107,11 @@ export function publicUser(u) {
     permissions: {
       admin: isAdmin(u),
       bishopric: canSeeBishopric(u),
+      bishopricEdit: canEditBishopric(u),
+      bishopricNotebook: canSeeBishopricNotebook(u),
+      youthInterviews: canManageYouthInterviews(u),
+      viewUsers: canViewUsers(u),
+      assistantExec: isAsstExec(u),
       wardCouncil: canSeeWardCouncil(u),
       approveVerification: canApproveVerification(u),
       calendars: calendarKeysFor(u),
