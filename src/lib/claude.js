@@ -34,7 +34,7 @@ function buildFixedItems(members) {
 }
 
 export async function generateAgenda({ pulseResponses, goals, weekKey, members = [], minutesText = "" }) {
-  const orgNames = Object.values(ORGANIZATIONS).map((o) => o.name).join(", ");
+  const orgNames = Object.entries(ORGANIZATIONS).filter(([k]) => k !== "asst_exec_secretary").map(([, o]) => o.name).join(", ");
 
   // Format pulse responses for the prompt
   const responseSummary = pulseResponses.map((r) => `

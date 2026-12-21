@@ -58,6 +58,11 @@ export const ORGANIZATIONS = {
       { id: "es", name: "Tyler Peterson", role: "Executive Secretary", phone: "+18013802475", carrier: "verizon" },
     ],
   },
+  asst_exec_secretary: {
+    name: "Assistant Executive Secretary",
+    color: "#9A9A9A",
+    members: [],
+  },
   ward_clerk: {
     name: "Ward Clerk",
     color: "#6B7E9E",

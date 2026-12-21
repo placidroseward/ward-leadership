@@ -10,6 +10,7 @@ import { getAll, getById, insert, update, replaceAll } from "./src/lib/storage.j
 import * as C from "./src/lib/callings.js";
 import { todayISO } from "./src/lib/prayerList.js";
 import { parseSetApartMessage } from "./src/lib/claude.js";
+import { canSeeBishopric } from "./security/permissions.js";
 
 const WITH = "callingsWith";
 const WITHOUT = "callingsWithout";
@@ -26,7 +27,8 @@ function setState(patch) { getState(); return update(STATE, "main", patch); }
 function userFrom(req) {
   return req.user || null;
 }
-const canSee = (u) => !!u && (u.role === "admin" || BISHOPRIC_TAB_ORGS.has(u.orgKey));
+// Reads for anyone with Bishopric access; changes are limited by security/gates.js.
+const canSee = (u) => canSeeBishopric(u);
 function requireBishopricTab(req, res, next) {
   const u = userFrom(req);
   if (!canSee(u)) return res.status(403).json({ error: "Bishopric access required" });

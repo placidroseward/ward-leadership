@@ -19,7 +19,7 @@ import { securityHeaders, csrfGuard, loadSession, audit, revokeUserSessions, IS_
 import { apiGate, CSRF_EXEMPT } from "./security/gates.js";
 import { registerAuthRoutes } from "./security/authRoutes.js";
 import { verifyPassword, validateNewPassword, storedHash, passwordFields, clearedPasswordFields } from "./security/passwords.js";
-import { publicUser, isAdmin, canSeeBishopric, canSeeWardCouncil, CALENDARS, calendarKeysFor, canUseCalendar } from "./security/permissions.js";
+import { publicUser, isAdmin, canSeeBishopric, canEditBishopric, canSeeBishopricNotebook, canViewUsers, canSeeWardCouncil, CALENDARS, calendarKeysFor, canUseCalendar } from "./security/permissions.js";
 
 // Resolve an orgKey to its canonical { orgKey, org, orgColor } tuple.
 // Falls back to empty strings if the key isn't in the catalog.
@@ -292,7 +292,8 @@ function cleanUserPatch(body, fields) {
 
 const requireAdmin = (req, res, next) => isAdmin(req.user) ? next() : res.status(403).json({ error: "Admin access required" });
 
-app.get("/api/users", requireAdmin, (req, res) => {
+// Admins manage users; the Assistant Executive Secretary may look.
+app.get("/api/users", (req, res, next) => (canViewUsers(req.user) ? next() : res.status(403).json({ error: "Admin access required" })), (req, res) => {
   res.json(getAll("users").map(publicUser));
 });
 
@@ -1631,14 +1632,21 @@ app.get("/api/sent-pulses", (req, res) => res.json(getAll("sentPulses")));
 // on one device/browser (e.g. desktop) simply didn't exist on another (e.g.
 // mobile) — there was nothing shared to read. Storing them server-side makes
 // them consistent everywhere, the same as every other piece of ward data.
+// Who may read each shared setting (anyone signed in, unless listed).
+const CONFIG_READERS = {
+  bishopric_onenote_url: canSeeBishopricNotebook,
+  wardcouncil_onenote_url: canSeeWardCouncil,
+};
 app.get("/api/config/:key", (req, res) => {
+  const canRead = CONFIG_READERS[req.params.key];
+  if (canRead && !canRead(req.user)) return res.status(403).json({ error: "You don't have access to this setting" });
   const rec = getAll("appConfig").find(c => c.key === req.params.key);
   res.json({ key: req.params.key, value: rec ? rec.value : null });
 });
 
 // Who may change each shared setting.
 const CONFIG_WRITERS = {
-  bishopric_onenote_url: canSeeBishopric,
+  bishopric_onenote_url: canEditBishopric,
   wardcouncil_onenote_url: canSeeWardCouncil,
 };
 app.put("/api/config/:key", (req, res) => {

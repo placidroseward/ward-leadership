@@ -46,6 +46,17 @@ const SUBTABS = {
   ],
 };
 
+// The Assistant Executive Secretary starts on Youth Interviews and doesn't
+// get the Bishopric Notebook.
+function subtabsFor(top, perms) {
+  let subs = SUBTABS[top] || [];
+  if (top === "bishopric") {
+    if (!perms.bishopricNotebook) subs = subs.filter(s => s.id !== "bishopric-notebook");
+    if (perms.assistantExec) subs = [...subs.filter(s => s.id === "youth-interviews"), ...subs.filter(s => s.id !== "youth-interviews")];
+  }
+  return subs;
+}
+
 export default function App() {
   const [topTab, setTopTab] = useState("home");
   const [subTab, setSubTab] = useState("pulse");
@@ -123,7 +134,7 @@ export default function App() {
         }
       }).catch(() => {});
     };
-    syncNotebookUrl("bishopric_onenote_url", setOneNoteUrl, user.permissions?.bishopric);
+    syncNotebookUrl("bishopric_onenote_url", setOneNoteUrl, user.permissions?.bishopricNotebook);
     syncNotebookUrl("wardcouncil_onenote_url", setWcOneNoteUrl, user.permissions?.wardCouncil);
   }, [user]);
 
@@ -158,8 +169,8 @@ export default function App() {
 
   const handleTopTab = (id) => {
     setTopTab(id);
-    const subs = SUBTABS[id];
-    if (subs) setSubTab(subs[0].id);
+    const subs = subtabsFor(id, user?.permissions || {});
+    if (subs.length) setSubTab(subs[0].id);
     setMobileMenuOpen(false);
   };
 
@@ -182,10 +193,13 @@ export default function App() {
 
   const perms = user.permissions || {};
   const isApprover = !!perms.approveVerification;
-  const showUsersTab = perms.admin || isApprover;
-  const desktopNav = showUsersTab ? [...TOP_NAV, ADMIN_NAV] : TOP_NAV;
+  const showUsersTab = perms.admin || isApprover || perms.viewUsers;
+  // The Assistant Executive Secretary has no Ward Council, so don't show it.
+  const topNav = perms.assistantExec ? TOP_NAV.filter(n => n.id !== "wardcouncil") : TOP_NAV;
+  const desktopNav = showUsersTab ? [...topNav, ADMIN_NAV] : topNav;
   const sectionAllowed = (topTab !== "wardcouncil" || perms.wardCouncil) && (topTab !== "bishopric" || perms.bishopric);
-  const currentSubtabs = sectionAllowed ? (SUBTABS[topTab] || []) : [];
+  const currentSubtabs = sectionAllowed ? subtabsFor(topTab, perms) : [];
+  const bishopricViewOnly = topTab === "bishopric" && perms.bishopric && !perms.bishopricEdit && subTab !== "youth-interviews";
 
   return (
     <>
@@ -246,9 +260,9 @@ export default function App() {
               ◌ My Profile
             </button>
             {week && <div style={{ padding: "4px 16px 8px", fontSize: 11, color: "var(--text-muted)" }}>Week: {week}</div>}
-            {perms.admin && (
+            {(perms.admin || perms.viewUsers) && (
               <button className="mobile-menu-btn" onClick={() => { handleTopTab("users"); setUsersPanel("users"); setMobileMenuOpen(false); }}>
-                ◇ User Management
+                ◇ {perms.admin ? "User Management" : "Users"}
               </button>
             )}
             {isApprover && (
@@ -385,12 +399,17 @@ export default function App() {
               {topTab === "wardcouncil" && subTab === "mission" && <MissionPlan api={API} />}
 
               {/* Bishopric subtabs */}
+              {bishopricViewOnly && (
+                <div style={{ margin: "12px 16px 0", padding: "8px 12px", border: "1px solid var(--border2)", borderRadius: "var(--radius)", fontSize: 11, color: "var(--text-muted)" }}>
+                  View only — your calling can see this page but changes won't be saved.
+                </div>
+              )}
               {topTab === "bishopric" && subTab === "bishopric-agenda" && <BishopricAgendaBuilder api={API} week={week} />}
               {topTab === "bishopric" && subTab === "sacrament-program" && <SacramentProgram api={API} user={user} />}
               {topTab === "bishopric" && subTab === "prayer-list" && <PrayerList api={API} user={user} onReminderChange={checkPrayerReminder} />}
               {topTab === "bishopric" && subTab === "member-callings" && <MemberCallings api={API} user={user} onAlertsChange={setCallingsOverdue} />}
               {topTab === "bishopric" && subTab === "youth-interviews" && <YouthInterviews api={API} user={user} />}
-              {topTab === "bishopric" && subTab === "bishopric-notebook" && (
+              {topTab === "bishopric" && subTab === "bishopric-notebook" && perms.bishopricNotebook && (
                 <div style={{ padding: 32, maxWidth: 640 }}>
                   <div style={{ fontSize: 10, letterSpacing: "0.15em", textTransform: "uppercase", color: "var(--text-muted)", fontFamily: "var(--font-mono)", marginBottom: 16 }}>
                     📓 Bishopric Notebook
@@ -457,7 +476,7 @@ export default function App() {
               {topTab === "users" && showUsersTab && (
                 <div className="scroll" style={{ flex: 1, padding: 0 }}>
                   <div className="subnav" style={{ position: "sticky", top: 0, zIndex: 2 }}>
-                    {perms.admin && (
+                    {(perms.admin || perms.viewUsers) && (
                       <button className={`subnav-btn${usersPanel === "users" ? " active" : ""}`} onClick={() => setUsersPanel("users")}>Users</button>
                     )}
                     {isApprover && (
@@ -466,7 +485,7 @@ export default function App() {
                   </div>
                   {usersPanel === "verification" && isApprover
                     ? <VerificationRequests api={API} />
-                    : perms.admin && <UserManager api={API} currentUser={user} />}
+                    : (perms.admin || perms.viewUsers) && <UserManager api={API} currentUser={user} readOnly={!perms.admin} />}
                 </div>
               )}
               </>}
@@ -475,7 +494,7 @@ export default function App() {
 
         {/* Bottom nav — mobile only */}
         <nav className="bottom-nav">
-            {TOP_NAV.map(n => (
+            {topNav.map(n => (
               <button key={n.id}
                 className={`bottom-nav-btn${topTab === n.id ? " active" : ""}`}
                 onClick={() => handleTopTab(n.id)}>
