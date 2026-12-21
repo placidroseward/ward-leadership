@@ -54,10 +54,11 @@ youth — everyone from January of the year they turn 12 through age 18.
   existing appointment when there is one (★).
 
 **The loop**
-1. *Schedule* (or *Propose times for all* in "Due soon") puts a **Tentative**
+1. *Schedule* in the table's **Next Interview** column (or *Schedule all due*
+   above the table) puts a **Tentative**
    hold on the Bishop Appointment / Counselor calendar.
 2. Youth and parents get a link (`/i/…`): by email right away, and by text from
-   the **Texts to send** list — tap *Text* on your phone and Messages opens with
+   the **Texts to send** list under the table — tap *Text* on your phone and Messages opens with
    the note filled in, sent from your own number. (Carrier email-to-text
    gateways have shut down, so free automated texting isn't possible.)
 3. From the link they accept, pick another open time (auto-confirmed), say
