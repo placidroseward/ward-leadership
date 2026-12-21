@@ -10,7 +10,8 @@ import { randomUUID } from "crypto";
 import { getAll, getById, insert, update, remove, replaceAll } from "./src/lib/storage.js";
 import * as L from "./src/lib/prayerList.js";
 import * as S from "./src/lib/prayerSheet.js";
-import { programSpeakers } from "./src/lib/sacramentProgram.js";
+import { programSpeakers, isSlotOpen, weekType } from "./src/lib/sacramentProgram.js";
+import * as K from "./src/lib/speakerSuggestions.js";
 import { canSeeBishopric } from "./security/permissions.js";
 
 const MEMBERS = "prayerMembers";
@@ -70,6 +71,28 @@ function bishopricMemberIds(members) {
   return ids;
 }
 
+// Who can't be asked to speak because of a calling: the Bishopric (from the
+// user list and the Member Callings report) and stake leaders (from the report;
+// they can also be marked by hand on the list).
+function callingIds(members) {
+  const match = L.buildMatcher(members);
+  const bishopricIds = bishopricMemberIds(members), stakeIds = new Set();
+  for (const c of getAll("callingsWith")) {
+    const stake = K.STAKE_CALLING.test(`${c.organization} ${c.calling}`);
+    if (!stake && !K.BISHOPRIC_CALLING.test(String(c.calling || "").trim())) continue;
+    const hit = match(c.fullName).member;
+    if (hit) (stake ? stakeIds : bishopricIds).add(hit.id);
+  }
+  return { bishopricIds, stakeIds };
+}
+
+// Youth marked less active or inactive in Youth Interviews. (A record there says
+// "active" until someone changes it, so "active" tells us nothing.)
+function loadMembers() {
+  const inactive = new Set(getAll("youthRecords").filter(r => r.status && r.status !== "active").map(r => r.id));
+  return getAll(MEMBERS).map(m => (inactive.has(m.id) ? { ...m, youthStatus: "inactive" } : m));
+}
+
 function ctx(members, st = getState()) {
   return { today: L.todayISO(), settings: settingsOf(st), bishopricIds: bishopricMemberIds(members) };
 }
@@ -77,6 +100,7 @@ function ctx(members, st = getState()) {
 // Member + computed columns for the table.
 function present(members, st = getState()) {
   const c = ctx(members, st);
+  const { stakeIds } = callingIds(members);
   const familyOf = L.buildFamilies(members);
   const familySize = {};
   for (const f of familyOf.values()) familySize[f] = (familySize[f] || 0) + 1;
@@ -91,6 +115,9 @@ function present(members, st = getState()) {
       deferredUntil: m.deferredUntil && m.deferredUntil > c.today ? m.deferredUntil : null, deferNote: m.deferNote || "",
       lastPrayed: s.lastPrayed, lastRole: s.lastRole, daysSince: s.daysSince,
       scheduled: s.scheduled, timesPrayed: s.timesPrayed,
+      ...K.speakingSummary(m, c.today), activity: K.activityOf(m, c.today), unableSpeak: !!m.unableSpeak,
+      stakeCalling: !!m.stakeCalling || stakeIds.has(m.id), stakeFromReport: stakeIds.has(m.id),
+      talks: (m.speakingHistory || []).map(h => h.date).sort().reverse().slice(0, 10),
       doNotSelect: s.exclusions, inDirectory: m.inDirectory !== false,
       annotations: m.annotations || [], aliases: m.aliases || [],
       familyLabel: m.familyLabel || "", familyId: fam, familySize: familySize[fam],
@@ -103,16 +130,21 @@ function present(members, st = getState()) {
 // ─── Sync with the sheet ──────────────────────────────────────────────────────
 let syncing = null;
 export function syncFromSheet() {
-  if (syncing) return syncing;
-  syncing = (async () => {
+  if (syncing && !outOfDate) return syncing;
+  outOfDate = false;
+  const before = syncing;
+  const run = (async () => {
+    await before;
     try {
       const { rows, warnings } = await S.readMeetings();
+      const statuses = await S.readSpeakerStatuses().catch(err => { warnings.push(`Speaker tabs: ${err.message}`); return null; });
       const st = getState();
       const members = getAll(MEMBERS);
       const match = L.buildMatcher(members);
       const ignored = new Set(st.ignoredNames || []);
       const history = new Map();
       const unmatched = new Map();
+      const talks = new Map();
 
       const resolve = (name, date, role) => {
         if (!name) return null;
@@ -146,12 +178,29 @@ export function syncFromSheet() {
           // the part before a hyphen (a topic typed without spaces).
           let hit = s.name ? match(s.name) : null;
           if (s.name && !hit.member && /[-–—]/.test(s.name)) hit = match(s.name.split(/[-–—]/)[0]);
-          return { ...s, memberId: hit?.member?.id || null };
+          const id = hit?.member?.id || null;
+          if (id) {
+            if (!talks.has(id)) talks.set(id, new Map());
+            talks.get(id).set(r.date, { date: r.date, slot: s.slot });
+          } else if (/\s/.test(s.name || "") && !(s.slot > 1 && /high council/i.test(r.topic))) {
+            resolve(s.name, r.date, "speaker");   // listed under names I couldn't match
+          }
+          return { ...s, memberId: id };
         });
         return out;
       });
 
-      replaceAll(MEMBERS, members.map(m => ({ ...m, prayerHistory: history.get(m.id) || [] })));
+      // Active/Inactive from the speaker tabs. The adult tab wins for someone on both.
+      const sheetStatus = new Map();
+      for (const x of (statuses || []).slice().sort((a, b) => a.youth - b.youth)) {
+        const value = K.readStatus(x.status);
+        const id = value && match(L.parseChurchName(x.name).fullName).member?.id;
+        if (id && !sheetStatus.has(id)) sheetStatus.set(id, value);
+      }
+      replaceAll(MEMBERS, members.map(m => ({
+        ...m, prayerHistory: history.get(m.id) || [], speakingHistory: [...(talks.get(m.id)?.values() || [])],
+        sheetStatus: statuses ? sheetStatus.get(m.id) || null : m.sheetStatus || null,
+      })));
       setState({
         meetings,
         unmatched: [...unmatched.values()]
@@ -166,16 +215,27 @@ export function syncFromSheet() {
       setState({ lastSyncError: err.message, lastSyncAt: new Date().toISOString() });
       return { ok: false, error: err.message };
     } finally {
-      syncing = null;
+      if (syncing === run) syncing = null;
     }
   })();
-  return syncing;
+  syncing = run;
+  return run;
+}
+
+// The planner or a custom program just changed what the sheet or the speakers
+// say: re-read soon, and before the next suggestions.
+let resync = null, outOfDate = false;
+export function sheetChanged() {
+  if (!S.sheetsConfigured()) return;
+  outOfDate = true;
+  clearTimeout(resync);
+  resync = setTimeout(() => { syncFromSheet().catch(() => {}); }, 4000);
 }
 
 async function syncIfStale() {
   if (!S.sheetsConfigured()) return;
   const st = getState();
-  if (!st.lastSyncAt || Date.now() - Date.parse(st.lastSyncAt) > SYNC_MAX_AGE_MS) await syncFromSheet();
+  if (outOfDate || !st.lastSyncAt || Date.now() - Date.parse(st.lastSyncAt) > SYNC_MAX_AGE_MS) await syncFromSheet();
 }
 
 // Write the list back to the sheet a few seconds after the last change.
@@ -187,7 +247,7 @@ export function scheduleWriteBack(delay = 4000) {
 }
 async function writeBackNow() {
   const st = getState();
-  const members = getAll(MEMBERS);
+  const members = loadMembers();
   if (!members.length) return;
   const rows = present(members, st)
     .sort((a, b) => (a.inDirectory === b.inDirectory ? 0 : a.inDirectory ? -1 : 1) || a.name.localeCompare(b.name))
@@ -267,7 +327,7 @@ export function registerPrayerRoutes(app) {
     const st = getState();
     const members = getAll(MEMBERS);
     const meeting = (st.meetings || []).find(m => m.date === sunday) || null;
-    const declines = new Set(getAll(DECLINES).filter(d => d.sunday === sunday).map(d => d.memberId));
+    const declines = new Set(getAll(DECLINES).filter(d => d.sunday === sunday && d.kind !== "speak").map(d => d.memberId));
     const out = L.suggestPrayers({
       members, meeting, sunday, today,
       settings: settingsOf(st), bishopricIds: bishopricMemberIds(members), declines,
@@ -276,6 +336,28 @@ export function registerPrayerRoutes(app) {
     out.meetingTab = meeting?.tab || null;
     out.declined = [...declines].map(id => { const m = getById(MEMBERS, id); return m ? { id, name: m.displayName } : null; }).filter(Boolean);
     res.json(out);
+  });
+
+  r.get("/speaker-suggestions", async (req, res) => {
+    const sunday = String(req.query.sunday || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(sunday)) return res.status(400).json({ error: "sunday must be YYYY-MM-DD" });
+    await syncIfStale().catch(() => {});
+    const members = loadMembers();
+    const meeting = (getState().meetings || []).find(m => m.date === sunday) || null;
+    const custom = getAll("sacramentPrograms").some(p => p.sundayKey === sunday);
+    const slots = {};
+    for (const n of [1, 2, 3]) {
+      const sp = custom ? null : meeting?.speakers.find(x => x.slot === n);
+      slots[n] = { raw: sp?.raw || "", open: isSlotOpen(sp?.raw), memberId: sp?.memberId || null };
+    }
+    const type = weekType({ Topic: meeting?.topic || "" }, custom);
+    const declined = getAll(DECLINES).filter(d => d.sunday === sunday && d.kind === "speak").map(d => d.memberId);
+    const out = K.suggestSpeakers({
+      members, sunday, today: L.todayISO(), slots, highCouncil: type === "highCouncil",
+      prayingIds: new Set([meeting?.openingId, meeting?.closingId].filter(Boolean)),
+      declines: new Set(declined), ...callingIds(members),
+    });
+    res.json({ ...out, type, meetingFound: !!meeting, declined: declined.map(id => members.find(m => m.id === id)).filter(Boolean).map(m => ({ id: m.id, name: m.displayName })) });
   });
 
   // Upload the church "Member List" PDF → preview of what will change.
@@ -370,6 +452,12 @@ export function registerPrayerRoutes(app) {
       if (!d) patch.deferNote = "";
     }
     if ("deferNote" in req.body) patch.deferNote = String(req.body.deferNote || "").slice(0, 200);
+    if ("activity" in req.body) {
+      if (![null, "active", "inactive"].includes(req.body.activity)) return res.status(400).json({ error: "activity must be active, inactive or null" });
+      patch.activity = req.body.activity;
+    }
+    if ("unableSpeak" in req.body) patch.unableSpeak = !!req.body.unableSpeak;
+    if ("stakeCalling" in req.body) patch.stakeCalling = !!req.body.stakeCalling;
     if ("familyLabel" in req.body) patch.familyLabel = String(req.body.familyLabel || "").trim().slice(0, 60);
     if ("aliases" in req.body && Array.isArray(req.body.aliases)) patch.aliases = req.body.aliases.map(String).map(s => s.trim()).filter(Boolean).slice(0, 10);
     update(MEMBERS, m.id, patch);
@@ -381,8 +469,9 @@ export function registerPrayerRoutes(app) {
   r.post("/members/:id/decline", (req, res) => {
     const { sunday } = req.body || {};
     if (!/^\d{4}-\d{2}-\d{2}$/.test(sunday || "")) return res.status(400).json({ error: "sunday required" });
-    if (!getAll(DECLINES).some(d => d.memberId === req.params.id && d.sunday === sunday)) {
-      insert(DECLINES, { id: randomUUID(), memberId: req.params.id, sunday, by: req.user.id, at: new Date().toISOString() });
+    const kind = req.body.kind === "speak" ? "speak" : "pray";
+    if (!getAll(DECLINES).some(d => d.memberId === req.params.id && d.sunday === sunday && (d.kind || "pray") === kind)) {
+      insert(DECLINES, { id: randomUUID(), memberId: req.params.id, sunday, kind, by: req.user.id, at: new Date().toISOString() });
     }
     // Keep only recent declines.
     const cutoff = L.addDays(L.todayISO(), -60);
@@ -392,7 +481,8 @@ export function registerPrayerRoutes(app) {
 
   r.delete("/members/:id/decline", (req, res) => {
     const { sunday } = req.query;
-    getAll(DECLINES).filter(d => d.memberId === req.params.id && d.sunday === sunday).forEach(d => remove(DECLINES, d.id));
+    const kind = req.query.kind === "speak" ? "speak" : "pray";
+    getAll(DECLINES).filter(d => d.memberId === req.params.id && d.sunday === sunday && (d.kind || "pray") === kind).forEach(d => remove(DECLINES, d.id));
     res.json({ ok: true });
   });
 
@@ -494,7 +584,7 @@ function pick(o, keys) { const out = {}; for (const k of keys) if (k in o) out[k
 
 function listPayload(user) {
   const st = getState();
-  const members = getAll(MEMBERS);
+  const members = loadMembers();
   const owner = ownerUserId(st);
   const recentCutoff = L.addDays(L.todayISO(), -400);
   return {

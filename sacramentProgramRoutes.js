@@ -8,6 +8,8 @@ import { getAll, insert, update, remove } from "./src/lib/storage.js";
 import { todayISO } from "./src/lib/prayerList.js";
 import * as S from "./src/lib/prayerSheet.js";
 import * as P from "./src/lib/sacramentProgram.js";
+import { positionOf } from "./security/permissions.js";
+import { sheetChanged } from "./prayerRoutes.js";
 
 const COLLECTION = "sacramentPrograms";
 const SUNDAY_KEY = /^\d{4}-\d{2}-\d{2}$/;
@@ -54,16 +56,41 @@ function scheduleSheetCopy(sundayKey) {
   }, 5000));
 }
 
+// Conducting and Getting Speakers choices, from the callings in the user list.
+function bishopricPeople() {
+  const users = getAll("users");
+  const find = (pos) => users.find(u => u.lastName && positionOf(u) === pos);
+  return [["bishop", find("bishop")], ["first", find("first_counselor")], ["second", find("second_counselor")]]
+    .filter(([, u]) => u)
+    .map(([role, u]) => ({ role, title: `${role === "bishop" ? "Bishop" : "Brother"} ${u.lastName.trim()}`, fullName: `${u.firstName || ""} ${u.lastName}`.trim() }));
+}
+
 export function registerSacramentProgramRoutes(app, { meetingTimeFor }) {
   app.get("/api/sacrament/schedule", async (req, res) => {
     try {
       const rows = await readSchedule();
       const meetingTimes = {};
       for (const y of new Set(rows.map(r => r.sundayKey.slice(0, 4)))) meetingTimes[y] = meetingTimeFor(new Date(+y, 0, 1));
-      res.json({ rows, meetingTimes });
+      res.json({ rows, meetingTimes, people: bishopricPeople(), canWrite: S.sheetsConfigured() });
     } catch (err) {
       console.error("[SACRAMENT] Sheet fetch failed:", err.message);
       res.status(502).json({ error: "Could not reach the spreadsheet" });
+    }
+  });
+
+  // Planner edits, written straight to the sheet.
+  app.put("/api/sacrament/schedule", async (req, res) => {
+    const list = Array.isArray(req.body?.changes) ? req.body.changes : [];
+    const changes = list.map(c => ({ sundayKey: String(c?.sundayKey || ""), col: String(c?.col || ""), value: String(c?.value ?? "").replace(/\s+/g, " ").trim().slice(0, 500), was: String(c?.was ?? "").trim() }));
+    if (!changes.length || changes.length > 500 || changes.some(c => !SUNDAY_KEY.test(c.sundayKey) || !P.PLAN_COLS.has(c.col))) return res.status(400).json({ error: "Invalid changes" });
+    if (!S.sheetsConfigured()) return res.status(400).json({ error: "Google Sheets isn't set up, so the planner can't save." });
+    try {
+      const out = await S.writeScheduleCells(changes);
+      if (out.saved.length) sheetChanged();
+      res.json(out);
+    } catch (err) {
+      console.error("[PLANNER]", err.message);
+      res.status(502).json({ error: err.message });
     }
   });
 
@@ -95,13 +122,14 @@ export function registerSacramentProgramRoutes(app, { meetingTimeFor }) {
     };
     const saved = existing ? update(COLLECTION, existing.id, fields) : insert(COLLECTION, { id: randomUUID(), sundayKey, ...fields });
     scheduleSheetCopy(sundayKey);
+    sheetChanged();
     res.json(saved);
   });
 
   // Back to whatever the spreadsheet says.
   app.delete("/api/sacrament/programs/:sundayKey", (req, res) => {
     const existing = findProgram(req.params.sundayKey);
-    if (existing) { remove(COLLECTION, existing.id); scheduleSheetCopy(existing.sundayKey); }
+    if (existing) { remove(COLLECTION, existing.id); scheduleSheetCopy(existing.sundayKey); sheetChanged(); }
     res.json({ ok: true });
   });
 }

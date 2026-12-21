@@ -58,7 +58,7 @@ export default function HomeWorkspace({ api, user, onOpen, callingsOverdue, pray
           )}
           {prayerReminder && perms.bishopric && (
             <button className="notice-row" onClick={() => onOpen("prayer-list")}>
-              <span>✦</span> The Prayer List needs a new member directory upload
+              <span>✦</span> The Member Assignment List needs a new member directory upload
             </button>
           )}
         </section>

@@ -24,7 +24,7 @@ export function useCustomProgram(api, sundayKey) {
   const show = (key, fn) => { if (current.current === key) fn(); };
 
   const loadSaved = useCallback(() => {
-    fetch(`${api}/api/sacrament/programs`).then(r => (r.ok ? r.json() : [])).then(setSaved).catch(() => {});
+    return fetch(`${api}/api/sacrament/programs`).then(r => (r.ok ? r.json() : [])).then(setSaved).catch(() => {});
   }, [api]);
   useEffect(() => { loadSaved(); }, [loadSaved]);
 
@@ -120,7 +120,7 @@ export function useCustomProgram(api, sundayKey) {
     return s.chain;
   };
 
-  return { program, ready, status, saved, change, reset };
+  return { program, ready, status, saved, reloadSaved: loadSaved, change, reset };
 }
 
 // ─── Read-only list (regular Sundays, previews, view-only users) ──────────────
