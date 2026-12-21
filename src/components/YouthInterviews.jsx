@@ -28,6 +28,19 @@ const COLS = [
   { key: "dadName", label: "Dad Name" }, { key: "dadPhone", label: "Dad Phone" }, { key: "dadEmail", label: "Dad Email" },
   { key: "momName", label: "Mom Name" }, { key: "momPhone", label: "Mom Phone" }, { key: "momEmail", label: "Mom Email" },
 ];
+// Column groups the person can show or hide (handy on a phone).
+const GROUPS = [
+  { id: "interviews", label: "Interview history", keys: ["annual", "semi"] },
+  { id: "temple", label: "Temple recommend", keys: ["templeStatus", "templeIssued", "templeExpires"] },
+  { id: "class", label: "Class advancement", keys: ["advancement"] },
+  { id: "youthContact", label: "Youth contact", keys: ["youthPhone", "youthEmail"] },
+  { id: "parents", label: "Parents", keys: ["dadName", "dadPhone", "dadEmail", "momName", "momPhone", "momEmail"] },
+];
+const isPhone = () => typeof window !== "undefined" && window.matchMedia?.("(max-width: 700px)").matches;
+function loadGroups() {
+  try { const v = JSON.parse(localStorage.getItem("yi-cols") || "null"); if (v && typeof v === "object") return v; } catch { /* storage unavailable */ }
+  return isPhone() ? { interviews: true, temple: false, class: true, youthContact: false, parents: false } : Object.fromEntries(GROUPS.map(g => [g.id, true]));
+}
 const FILTERS = [
   { id: "all", label: "All youth" }, { id: "due", label: "Due soon" }, { id: "overdue", label: "Overdue" },
   { id: "ym", label: "Young men" }, { id: "yw", label: "Young women" }, { id: "bishop", label: "Inactive / unbaptized" },
@@ -48,6 +61,11 @@ export default function YouthInterviews({ api, user }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [importing, setImporting] = useState(null);
   const [dirUpload, setDirUpload] = useState(null);
+  const [groups, setGroups] = useState(loadGroups);
+  const [colsOpen, setColsOpen] = useState(false);
+  const toggleGroup = (id) => setGroups(g => { const n = { ...g, [id]: !g[id] }; try { localStorage.setItem("yi-cols", JSON.stringify(n)); } catch { /* ignore */ } return n; });
+  const hidden = useMemo(() => new Set(GROUPS.filter(g => !groups[g.id]).flatMap(g => g.keys)), [groups]);
+  const cols = COLS.filter(c => !hidden.has(c.key));
   const sheetRef = useRef(null);
   const dirRef = useRef(null);
 
@@ -208,32 +226,38 @@ export default function YouthInterviews({ api, user }) {
       {/* Table */}
       {youth.length > 0 && (
         <div className="panel">
-          <div className="panel-header" style={{ flexWrap: "wrap", gap: 10 }}>
-            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+          <div className="yi-toolbar">
+            <div className="yi-filters">
               {FILTERS.map(f => (
-                <button key={f.id} className={`btn ${filter === f.id ? "btn-outline" : "btn-ghost"}`} style={{ padding: "4px 10px", fontSize: 10, ...(filter === f.id ? { color: "var(--gold)", borderColor: "var(--gold-dim)" } : {}) }} onClick={() => setFilter(f.id)}>
+                <button key={f.id} className={`btn ${filter === f.id ? "btn-outline" : "btn-ghost"} yi-filter`} style={filter === f.id ? { color: "var(--gold)", borderColor: "var(--gold-dim)" } : null} onClick={() => setFilter(f.id)}>
                   {f.label} <span style={{ opacity: 0.6, marginLeft: 4 }}>{counts[f.id]}</span>
                 </button>
               ))}
             </div>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-              <input className="input" placeholder="Search youth or parent…" value={search} onChange={e => setSearch(e.target.value)} style={{ maxWidth: 240 }} />
+            <div className="yi-tools">
+              <input className="input yi-search" type="search" placeholder="Search youth or parent…" value={search} onChange={e => setSearch(e.target.value)} />
+              <button className={`btn ${colsOpen ? "btn-outline" : "btn-ghost"}`} onClick={() => setColsOpen(o => !o)}>Columns</button>
               {dueList.length > 0 && <button className="btn btn-gold" disabled={busy === "bulk"} title={`Everyone due in the next ${data.settings.dueSoonDays} days with nothing scheduled`} onClick={() => { if (window.confirm(`Propose the best open time for all ${dueList.length} youth due in the next ${data.settings.dueSoonDays} days? Each gets a tentative hold on the calendar, emails go out now, and texts are queued for you to send.`)) proposeAll(); }}>
                 {busy === "bulk" ? <span className="spinner" /> : null} Schedule all due ({dueList.length})
               </button>}
             </div>
+            {colsOpen && (
+              <div className="yi-cols">
+                {GROUPS.map(g => <label key={g.id} className="yi-check"><input type="checkbox" checked={!!groups[g.id]} onChange={() => toggleGroup(g.id)} /> {g.label}</label>)}
+              </div>
+            )}
+            <div className="yi-legend"><span className="yi-sw up" /> Updated by a family — enter in LCR</div>
           </div>
-          <div className="yi-legend"><span className="yi-sw ym" /> Young men <span className="yi-sw yw" /> Young women <span className="yi-sw in" /> Inactive / less active <span className="yi-sw up" /> Updated by family</div>
-          <div style={{ overflowX: "auto" }}>
+          <div className="yi-scroll">
             <table className="yi-table">
               <thead><tr>
-                {COLS.map(c => <th key={c.key} onClick={() => setSort(s => ({ key: c.key, dir: s.key === c.key && s.dir === "asc" ? "desc" : "asc" }))}>{c.label}{sort.key === c.key ? (sort.dir === "asc" ? " ▲" : " ▼") : ""}</th>)}
+                {cols.map(c => <th key={c.key} onClick={() => setSort(s => ({ key: c.key, dir: s.key === c.key && s.dir === "asc" ? "desc" : "asc" }))}>{c.label}{sort.key === c.key ? (sort.dir === "asc" ? " ▲" : " ▼") : ""}</th>)}
               </tr></thead>
               <tbody>
                 {rows.map(y => {
                   const live = liveOf.get(y.id) || null;
                   const recent = recentOf.get(y.id) || null;
-                  return <Row key={y.id} y={y} live={live} recent={recent} busy={busy} on={{
+                  return <Row key={y.id} y={y} hidden={hidden} live={live} recent={recent} busy={busy} on={{
                     edit: () => setEditing(y),
                     schedule: () => setScheduling({ youth: y }),
                     reschedule: () => setScheduling({ youth: y, appt: live, type: live.type }),
@@ -242,7 +266,7 @@ export default function YouthInterviews({ api, user }) {
                     missed: () => act(`o-${recent.id}`, () => post(`/appointments/${recent.id}/outcome`, { outcome: "missed" }), "Marked as not held"),
                   }} />;
                 })}
-                {!rows.length && <tr><td colSpan={COLS.length} style={{ textAlign: "center", color: "var(--text-muted)", padding: 24 }}>No one matches.</td></tr>}
+                {!rows.length && <tr><td colSpan={cols.length} style={{ textAlign: "center", color: "var(--text-muted)", padding: 24 }}>No one matches.</td></tr>}
               </tbody>
             </table>
           </div>
@@ -353,29 +377,34 @@ function NextCell({ y, live, recent, busy, on }) {
     </div>
   );
 }
-function Row({ y, live, recent, busy, on }) {
+function Row({ y, hidden, live, recent, busy, on }) {
   const upd = new Set(y.updatedFields);
-  const cls = ["yi-row", y.status !== "active" ? "in" : y.gender === "M" ? "ym" : y.gender === "F" ? "yw" : "", y.leftProgram ? "left" : ""].join(" ");
-  const u = (f, v) => <td className={upd.has(f) ? "yi-updated" : ""}>{v || <span className="yi-muted">—</span>}</td>;
+  const show = (k) => !hidden.has(k);
+  const dash = <span className="yi-muted">—</span>;
+  const u = (k, f, v) => show(k) && <td className={upd.has(f) ? "yi-updated" : ""}>{v || dash}</td>;
   const trCls = { current: "ok", expiring: "wait", expired: "bad" }[y.temple.status] || "";
+  const guess = (p) => p.guessed && <span className="yi-guess" title="Guessed from the directory — tap the name to confirm">?</span>;
   return (
-    <tr className={cls}>
-      <td><button className="yi-name" onClick={on.edit}>{y.name}</button>{!y.baptized && <span className="yi-chip">UB</span>}{!y.inDirectory && <span className="yi-chip bad">Not in directory</span>}</td>
+    <tr className={y.leftProgram ? "left" : ""}>
+      <td className="yi-namecell"><button className="yi-name" onClick={on.edit}>{y.name}</button>{!y.baptized && <span className="yi-chip">UB</span>}{!y.inDirectory && <span className="yi-chip bad">Not in directory</span>}</td>
       <td>{y.age}</td>
       <td>{y.gender}</td>
       <td>{y.statusLabel}</td>
       <td className="yi-next"><NextCell y={y} live={live} recent={recent} busy={busy} on={on} /></td>
-      <td><InterviewCell c={y.annual} /></td>
-      <td><InterviewCell c={y.semi} />{y.bishopOnly && <div className="yi-muted">with bishop</div>}</td>
-      <td><span className={`yi-chip ${trCls}`}>{y.temple.label}</span></td>
-      <td>{fmtDate(y.temple.issued) || <span className="yi-muted">—</span>}</td>
-      <td>{fmtMonth(y.temple.expires) || <span className="yi-muted">—</span>}</td>
-      <td>{y.advancement.label}{y.advancement.due && <span className="yi-chip wait">To {y.advancement.due}</span>}</td>
-      {u("youthPhone", y.youthPhone)}{u("youthEmail", y.youthEmail)}
-      <td>{y.dad.name || <span className="yi-muted">—</span>}{y.dad.guessed && <span className="yi-guess" title="Guessed from the directory — open the row to confirm">?</span>}</td>
-      {u("dadPhone", y.dad.phone)}{u("dadEmail", y.dad.email)}
-      <td>{y.mom.name || <span className="yi-muted">—</span>}{y.mom.guessed && <span className="yi-guess" title="Guessed from the directory — open the row to confirm">?</span>}</td>
-      {u("momPhone", y.mom.phone)}{u("momEmail", y.mom.email)}
+      {show("annual") && <td><InterviewCell c={y.annual} /></td>}
+      {show("semi") && <td><InterviewCell c={y.semi} />{y.bishopOnly && <div className="yi-muted">with bishop</div>}</td>}
+      {show("templeStatus") && <td><span className={`yi-chip ${trCls}`} style={{ marginLeft: 0 }}>{y.temple.label}</span></td>}
+      {show("templeIssued") && <td>{fmtDate(y.temple.issued) || dash}</td>}
+      {show("templeExpires") && <td>{fmtMonth(y.temple.expires) || dash}</td>}
+      {show("advancement") && <td>{y.advancement.label}{y.advancement.due && <span className="yi-chip wait">To {y.advancement.due}</span>}</td>}
+      {u("youthPhone", "youthPhone", y.youthPhone && <a className="yi-tel" href={`tel:${y.youthPhone}`}>{y.youthPhone}</a>)}
+      {u("youthEmail", "youthEmail", y.youthEmail)}
+      {show("dadName") && <td>{y.dad.name || dash}{guess(y.dad)}</td>}
+      {u("dadPhone", "dadPhone", y.dad.phone && <a className="yi-tel" href={`tel:${y.dad.phone}`}>{y.dad.phone}</a>)}
+      {u("dadEmail", "dadEmail", y.dad.email)}
+      {show("momName") && <td>{y.mom.name || dash}{guess(y.mom)}</td>}
+      {u("momPhone", "momPhone", y.mom.phone && <a className="yi-tel" href={`tel:${y.mom.phone}`}>{y.mom.phone}</a>)}
+      {u("momEmail", "momEmail", y.mom.email)}
     </tr>
   );
 }
@@ -688,29 +717,33 @@ const CSS = `
   .youth-iv .yi-chip.bad { border-color: rgba(160,90,90,0.5); color: var(--danger); }
   .youth-iv .yi-cell .yi-chip { margin-left: 0; }
   .youth-iv .yi-guess { margin-left: 4px; font-size: 10px; color: var(--gold); cursor: help; }
-  .youth-iv .yi-legend { display: flex; gap: 6px 14px; align-items: center; flex-wrap: wrap; font-size: 10px; color: var(--text-muted); padding: 8px 14px; border-bottom: 1px solid var(--border); }
-  .youth-iv .yi-sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: -8px; vertical-align: middle; border: 1px solid var(--border2); }
-  .youth-iv .yi-sw.ym { background: rgba(91,127,166,0.16); }
-  .youth-iv .yi-sw.yw { background: rgba(201,110,140,0.14); }
-  .youth-iv .yi-sw.in { background: rgba(240,215,0,0.20); }
-  .youth-iv .yi-table td { background-color: var(--surface); }
-  .youth-iv tr.ym td { background-image: linear-gradient(rgba(91,127,166,0.16), rgba(91,127,166,0.16)); }
-  .youth-iv tr.yw td { background-image: linear-gradient(rgba(201,110,140,0.14), rgba(201,110,140,0.14)); }
-  .youth-iv tr.in td { background-image: linear-gradient(rgba(240,215,0,0.20), rgba(240,215,0,0.20)); }
-  .youth-iv .yi-table th:first-child, .youth-iv .yi-table td:first-child { position: sticky; left: 0; z-index: 2; box-shadow: 1px 0 0 var(--border); }
-  .youth-iv .yi-table th:first-child { z-index: 3; }
-  .youth-iv .yi-next { min-width: 210px; }
-  .youth-iv .yi-acts { display: flex; gap: 4px; margin-top: 4px; flex-wrap: wrap; }
-  .youth-iv .yi-acts .btn { padding: 3px 9px; font-size: 10px; }
-  .youth-iv .yi-note { white-space: normal; max-width: 240px; }
-  .youth-iv .yi-link { background: none; border: 0; padding: 0; color: var(--gold); font: inherit; cursor: pointer; text-decoration: underline; }
-  .youth-iv .yi-strip { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+  .youth-iv .yi-toolbar { padding: 12px 14px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+  .youth-iv .yi-filters { display: flex; gap: 4px; flex-wrap: wrap; }
+  .youth-iv .yi-filter { padding: 4px 10px; font-size: 10px; white-space: nowrap; }
+  .youth-iv .yi-tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .youth-iv .yi-search { max-width: 260px; }
+  .youth-iv .yi-cols { display: flex; gap: 4px 16px; flex-wrap: wrap; }
+  .youth-iv .yi-legend { display: flex; gap: 8px; align-items: center; font-size: 10px; color: var(--text-muted); }
+  .youth-iv .yi-sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; border: 1px solid var(--border2); }
   .youth-iv .yi-sw.up { box-shadow: inset 0 0 0 2px var(--gold); }
   .youth-iv tr.left td { color: var(--text-muted); }
-  .youth-iv .yi-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  .youth-iv .yi-table th { text-align: left; font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-muted); font-weight: 500; padding: 10px 10px; border-bottom: 1px solid var(--border); cursor: pointer; white-space: nowrap; background: var(--surface2); position: sticky; top: 0; z-index: 1; }
-  .youth-iv .yi-table td { padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; white-space: nowrap; }
+  /* The table scrolls inside its own box so the header row can stay put. */
+  .youth-iv .yi-scroll { overflow: auto; max-height: calc(100vh - 170px); max-height: calc(100dvh - 170px); -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+  .youth-iv .yi-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12px; }
+  .youth-iv .yi-table th { text-align: left; font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-muted); font-weight: 600; padding: 10px; border-bottom: 1px solid var(--border2); cursor: pointer; white-space: nowrap; background: var(--surface3); position: sticky; top: 0; z-index: 2; }
+  .youth-iv .yi-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; white-space: nowrap; background: var(--surface); }
+  .youth-iv .yi-table tbody tr:nth-child(even) td { background: var(--surface2); }
   .youth-iv .yi-table td.yi-updated { box-shadow: inset 0 0 0 2px var(--gold); }
+  .youth-iv .yi-table th:first-child, .youth-iv .yi-table td:first-child { position: sticky; left: 0; box-shadow: 1px 0 0 var(--border2); }
+  .youth-iv .yi-table td:first-child { z-index: 1; }
+  .youth-iv .yi-table th:first-child { z-index: 3; }
+  .youth-iv .yi-next { min-width: 200px; }
+  .youth-iv .yi-acts { display: flex; gap: 4px; margin-top: 4px; flex-wrap: wrap; }
+  .youth-iv .yi-acts .btn { padding: 4px 10px; font-size: 10px; }
+  .youth-iv .yi-note { white-space: normal; max-width: 240px; }
+  .youth-iv .yi-link { background: none; border: 0; padding: 0; color: var(--gold); font: inherit; cursor: pointer; text-decoration: underline; }
+  .youth-iv .yi-tel { color: inherit; text-decoration: none; }
+  .youth-iv .yi-strip { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
   .youth-iv .yi-name { background: none; border: 0; padding: 0; color: var(--text); font: inherit; cursor: pointer; text-decoration: underline dotted var(--text-muted); text-underline-offset: 3px; }
   .youth-iv .yi-modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.55); display: flex; align-items: flex-start; justify-content: center; padding: 40px 12px; z-index: 200; overflow-y: auto; }
   .youth-iv .yi-modal { width: 100%; max-width: 560px; }
@@ -719,5 +752,36 @@ const CSS = `
   .youth-iv .yi-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
   .youth-iv .yi-parent { display: flex; flex-direction: column; gap: 6px; }
   .youth-iv .yi-check { display: flex; gap: 8px; align-items: center; font-size: 12px; padding: 4px 0; }
-  @media (max-width: 640px) { .youth-iv .yi-line .btn { padding: 6px 10px; } }
+  /* ── Phone ── */
+  @media (max-width: 700px) {
+    .youth-iv .yi-top { margin-bottom: 10px; }
+    .youth-iv .yi-top > div:last-child { width: 100%; display: grid !important; grid-template-columns: repeat(3, 1fr); }
+    .youth-iv .yi-top .btn { padding: 8px 4px; font-size: 10px; }
+    .youth-iv .yi-toolbar { padding: 10px; gap: 8px; }
+    .youth-iv .yi-filters { flex-wrap: nowrap; overflow-x: auto; margin: 0 -10px; padding: 0 10px 2px; scrollbar-width: none; }
+    .youth-iv .yi-filters::-webkit-scrollbar { display: none; }
+    .youth-iv .yi-filter { padding: 7px 12px; font-size: 11px; }
+    .youth-iv .yi-tools { display: grid; grid-template-columns: 1fr auto; }
+    .youth-iv .yi-search { max-width: none; width: 100%; font-size: 16px; }
+    .youth-iv .yi-tools .btn-gold { grid-column: 1 / -1; padding: 10px; }
+    .youth-iv .yi-scroll { max-height: calc(100dvh - 150px); }
+    .youth-iv .yi-table { font-size: 12px; }
+    .youth-iv .yi-table th { padding: 8px 6px; font-size: 9px; }
+    .youth-iv .yi-table td { padding: 8px 6px; }
+    .youth-iv .yi-namecell { white-space: normal !important; min-width: 96px; max-width: 120px; }
+    .youth-iv .yi-name { text-align: left; }
+    .youth-iv .yi-next { min-width: 170px; }
+    .youth-iv .yi-acts .btn { padding: 7px 10px; font-size: 11px; }
+    .youth-iv .yi-line { align-items: stretch; }
+    .youth-iv .yi-line > div:first-child { flex-basis: 100%; }
+    .youth-iv .yi-line .btn { padding: 9px 12px; flex: 1; text-align: center; }
+    .youth-iv .yi-modal-bg { padding: 0; align-items: stretch; }
+    .youth-iv .yi-modal { max-width: none !important; min-height: 100dvh; border-radius: 0; border: 0; }
+    .youth-iv .yi-modal .panel-header { position: sticky; top: 0; z-index: 2; background: var(--surface); }
+    .youth-iv .yi-modal-actions { position: sticky; bottom: 0; background: var(--surface); padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); margin-top: 10px; border-top: 1px solid var(--border); }
+    .youth-iv .yi-modal-actions .btn { flex: 1; padding: 12px; }
+    .youth-iv .yi-grid { grid-template-columns: 1fr; }
+    .youth-iv .yi-modal .input { font-size: 16px; }
+    .youth-iv .yi-modal .btn-outline, .youth-iv .yi-modal .btn-gold { padding: 10px 12px; }
+  }
 `;
