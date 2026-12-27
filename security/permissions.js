@@ -48,6 +48,20 @@ export function positionOf(u) {
   return "member";
 }
 
+// ─── Weekly bishopric meeting agenda ─────────────────────────────────────────
+// Who the agenda can assign to. An admin's choice in Users (bishopricAgenda
+// true/false) always wins. Otherwise: the bishopric, clerks, the Executive
+// Secretary and admins, but not the Assistant Executive Secretary, who only
+// comes when invited.
+export function inBishopricAgenda(u) {
+  if (!u) return false;
+  if (typeof u.bishopricAgenda === "boolean") return u.bishopricAgenda;
+  if (positionOf(u) === "assistant_executive_secretary") return false;
+  if (u.role === "bishopric" || isAdmin(u)) return true;
+  const calling = String(u.calling || "").toLowerCase();
+  return /bishopric/i.test(`${u.org || ""} ${u.orgKey || ""}`) || /bishop|clerk|executive secretary|exec secretary/.test(calling);
+}
+
 function genderWord(u) {
   const g = String(u?.gender || "").toLowerCase();
   if (g === "sister" || g === "f" || g === "female") return "Sister";
@@ -104,6 +118,7 @@ export function publicUser(u) {
     hasPassword: !!(argon2Hash || passwordHash),
     title: titleFor(u),
     position: positionOf(u),
+    inBishopricAgenda: inBishopricAgenda(u),
     permissions: {
       admin: isAdmin(u),
       bishopric: canSeeBishopric(u),

@@ -12,6 +12,8 @@ function EditUserModal({ user, api, currentUser, orgs, onSave, onClose }) {
     gender: user.gender || "",
     canApproveVerification: user.canApproveVerification === true,
   });
+  // Only saved if it's changed here; otherwise it follows the calling.
+  const [inAgenda, setInAgenda] = useState(null);
   const [msg, setMsg] = useState(null);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -25,7 +27,7 @@ function EditUserModal({ user, api, currentUser, orgs, onSave, onClose }) {
       const res = await fetch(`${api}/api/users/${user.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify(inAgenda === null ? form : { ...form, bishopricAgenda: inAgenda }),
       });
       const data = await res.json();
       if (data.error) throw new Error(data.error);
@@ -129,6 +131,14 @@ function EditUserModal({ user, api, currentUser, orgs, onSave, onClose }) {
             <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 4 }}>
               Determines access. Bishopric, Executive Secretary, and Ward Clerk can open Bishopric; every council organization can open Ward Council. Calendars follow the calling.
             </div>
+          </div>
+          <div style={{ display: "flex", gap: 10, alignItems: "flex-start", marginBottom: 16 }}>
+            <input type="checkbox" id="bishopric-agenda" checked={inAgenda ?? user.inBishopricAgenda === true}
+              onChange={e => setInAgenda(e.target.checked)}
+              style={{ accentColor: "var(--gold)", width: 14, height: 14, marginTop: 2 }} />
+            <label htmlFor="bishopric-agenda" style={{ fontSize: 12, color: "var(--text-dim)" }}>
+              Include in weekly bishopric meeting agendas (prayers and spiritual thought). Uncheck for anyone who only comes when invited.
+            </label>
           </div>
           {form.role === "admin" && form.orgKey !== "exec_secretary" && (
             <div style={{ display: "flex", gap: 10, alignItems: "flex-start", marginBottom: 16 }}>
