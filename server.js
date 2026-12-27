@@ -20,7 +20,7 @@ import { securityHeaders, csrfGuard, loadSession, audit, revokeUserSessions, IS_
 import { apiGate, CSRF_EXEMPT } from "./security/gates.js";
 import { registerAuthRoutes } from "./security/authRoutes.js";
 import { verifyPassword, validateNewPassword, storedHash, passwordFields, clearedPasswordFields } from "./security/passwords.js";
-import { publicUser, isAdmin, canSeeBishopric, canEditBishopric, canSeeBishopricNotebook, canViewUsers, canSeeWardCouncil, CALENDARS, calendarKeysFor, canUseCalendar } from "./security/permissions.js";
+import { inBishopricAgenda, publicUser, isAdmin, canSeeBishopric, canEditBishopric, canSeeBishopricNotebook, canViewUsers, canSeeWardCouncil, CALENDARS, calendarKeysFor, canUseCalendar } from "./security/permissions.js";
 
 // Resolve an orgKey to its canonical { orgKey, org, orgColor } tuple.
 // Falls back to empty strings if the key isn't in the catalog.
@@ -263,7 +263,7 @@ try {
 // Fields a person may change on their own profile, and the extra fields only
 // an admin may change.
 const SELF_FIELDS = ["firstName", "lastName", "phone", "carrier", "lightMode", "gender"];
-const ADMIN_FIELDS = [...SELF_FIELDS, "email", "calling", "role", "orgKey", "isWardCouncil", "canApproveVerification"];
+const ADMIN_FIELDS = [...SELF_FIELDS, "email", "calling", "role", "orgKey", "isWardCouncil", "canApproveVerification", "bishopricAgenda"];
 const GENDERS = new Set(["brother", "sister", ""]);
 
 function cleanUserPatch(body, fields) {
@@ -271,7 +271,7 @@ function cleanUserPatch(body, fields) {
   for (const k of fields) {
     if (!(k in (body || {}))) continue;
     const v = body[k];
-    if (["lightMode", "isWardCouncil", "canApproveVerification"].includes(k)) { out[k] = v === true; continue; }
+    if (["lightMode", "isWardCouncil", "canApproveVerification", "bishopricAgenda"].includes(k)) { out[k] = v === true; continue; }
     if (typeof v !== "string") continue;
     out[k] = v.trim().slice(0, k === "email" ? 254 : 120);
   }
@@ -940,43 +940,18 @@ app.get("/api/members", (req, res) => {
 });
 
 // ─── BISHOPRIC API ────────────────────────────────────────────────────────────
-// Bishopric participants for agenda assignments are drawn from users whose
-// role === "bishopric". Returned in the {id, name} shape the agenda generator
-// expects.
+// Who the bishopric agenda can assign to (prayers, spiritual thought). See
+// inBishopricAgenda: admins can switch anyone on or off in Users.
 function getBishopricMembers() {
-  return getBishopricPrayerPool();
-}
-
-// Prayer pool for Bishopric agenda = Bishopric members + Ward Clerk + Executive Secretary
-function getBishopricPrayerPool() {
-  const seen = new Set();
-  return getAll("users")
-    .filter(u => {
-      if (u.role === "bishopric") return true;
-      if (u.role === "admin") return true;
-      const calling = (u.calling || "").toLowerCase();
-      const org = (u.org || "").toLowerCase();
-      const orgKey = (u.orgKey || "").toLowerCase();
-      if (calling.includes("bishop")) return true;
-      if (org.includes("bishopric") || orgKey.includes("bishopric")) return true;
-      if (calling.includes("clerk")) return true;
-      if (calling.includes("executive secretary") || calling.includes("exec secretary")) return true;
-      return false;
-    })
-    .filter(u => {
-      if (seen.has(u.id)) return false;
-      seen.add(u.id);
-      return true;
-    })
-    .map(u => ({
-      id: u.id,
-      name: [u.firstName, u.lastName].filter(Boolean).join(" ").trim() || u.email,
-      calling: u.calling || "",
-    }));
+  return getAll("users").filter(inBishopricAgenda).map(u => ({
+    id: u.id,
+    name: [u.firstName, u.lastName].filter(Boolean).join(" ").trim() || u.email,
+    calling: u.calling || "",
+  }));
 }
 
 app.get("/api/bishopric/prayer-pool", (req, res) => {
-  res.json(getBishopricPrayerPool());
+  res.json(getBishopricMembers());
 });
 
 app.get("/api/bishopric/agendas", (req, res) => {

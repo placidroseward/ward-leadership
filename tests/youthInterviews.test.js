@@ -304,3 +304,21 @@ test("assistant executive secretary: runs Youth Interviews, views the rest read-
   assert.equal((await (await login("es@example.test"))("GET", "/api/config/bishopric_onenote_url")).status, 200);
   assert.equal((await (await login("rs@example.test"))("GET", "/api/users")).status, 403);
 });
+
+// ─── Bishopric agenda assignments ────────────────────────────────────────────
+test("bishopric agenda: leaves out the assistant, and admins can switch anyone on or off", async () => {
+  const es = await login("es@example.test");
+  const names = async () => (await es("GET", "/api/bishopric/prayer-pool")).data.map(m => m.id).sort();
+  assert.deepEqual(await names(), ["u-bishop", "u-c1", "u-c2", "u-es"]);
+  const listed = (await es("GET", "/api/users")).data.find(u => u.id === "u-aes");
+  assert.equal(listed.inBishopricAgenda, false);
+
+  assert.equal((await es("PUT", "/api/users/u-aes", { bishopricAgenda: true })).status, 200);
+  assert.equal((await es("PUT", "/api/users/u-c2", { bishopricAgenda: false })).status, 200);
+  assert.deepEqual(await names(), ["u-aes", "u-bishop", "u-c1", "u-es"]);
+
+  // Only an admin can change it, even on your own profile.
+  const c1 = await login("c1@example.test");
+  await c1("PUT", "/api/users/u-c1", { bishopricAgenda: false });
+  assert.ok((await names()).includes("u-c1"));
+});
