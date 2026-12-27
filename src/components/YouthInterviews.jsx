@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { textHref, callHref, isMacComputer } from "../lib/phoneLinks.js";
+import { textHref, callHref, isMacComputer, isComputer } from "../lib/phoneLinks.js";
+import { currentTexts } from "../lib/textQueue.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 const TZ = "America/Denver";
@@ -58,6 +59,7 @@ export default function YouthInterviews({ api, user }) {
   const [sort, setSort] = useState({ key: "name", dir: "asc" });
   const [editing, setEditing] = useState(null);      // youth row
   const [scheduling, setScheduling] = useState(null); // { youth, appt? }
+  const [texting, setTexting] = useState(null); // { apptId? } — the texts window; no apptId = everyone
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [importing, setImporting] = useState(null);
   const [dirUpload, setDirUpload] = useState(null);
@@ -104,7 +106,8 @@ export default function YouthInterviews({ api, user }) {
   }, [dueHorizon]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const appts = useMemo(() => data?.appointments || [], [data]);
-  const textQueue = appts.flatMap(a => (a.outbox || []).filter(t => !t.sentAt && ["proposed", "confirmed", "needs_attention", "cancelled"].includes(a.status)).map(t => ({ ...t, appt: a })));
+  const allTexts = useMemo(() => currentTexts(appts), [appts]);
+  const textQueue = allTexts.filter(t => !t.sentAt);
   const liveOf = useMemo(() => new Map(appts.filter(a => ["proposed", "confirmed", "needs_attention"].includes(a.status)).map(a => [a.memberId, a])), [appts]);
   // Last outcome worth showing in the row (declined, no answer, auto-marked held…), last 30 days.
   const recentOf = useMemo(() => {
@@ -144,21 +147,28 @@ export default function YouthInterviews({ api, user }) {
     setBusy(null);
   };
   const markText = (t, sent = true) => act(`t-${t.id}`, () => post(`/appointments/${t.appt.id}/texts/${t.id}/sent`, { sent }));
-  // Phones fill the message in themselves. On a Mac, copy it first so it can be pasted into Messages.
+  // Phones fill the message in themselves. On a computer, copy it first in case it has to be pasted.
   const sendText = async (e, t) => {
-    if (!isMacComputer()) { setTimeout(() => markText(t), 400); return; }
+    if (!isComputer()) { setTimeout(() => markText(t), 400); return; }
     e.preventDefault();
     let copied = true;
     try { await navigator.clipboard.writeText(t.body); } catch { copied = false; }
     window.location.href = textHref(t.phone, t.body);
-    if (!copied) return showToast("Couldn't copy the message — use Copy, then paste it into Messages");
-    showToast("Message copied — paste it into Messages (⌘V)");
+    if (!copied) return showToast("Couldn't copy the message — use Copy, then paste it into the text");
+    showToast(isMacComputer() ? "Message copied — paste it into Messages (⌘V)" : "Message copied — paste it (Ctrl+V) if it isn't filled in");
     setTimeout(() => markText(t), 400);
+  };
+  // After an action that leaves texts to send, open them right away.
+  const thenText = async (r) => {
+    await load();
+    const a = r?.appointment;
+    if (a && currentTexts([a]).some(t => !t.sentAt)) setTexting({ apptId: a.id });
   };
   const proposeAll = () => act("bulk", async () => {
     const r = await post("/propose-due", {});
     const ok = r.results.filter(x => x.ok).length, bad = r.results.filter(x => !x.ok);
-    showToast(`Proposed ${ok} interview${ok === 1 ? "" : "s"}${bad.length ? `; ${bad.length} need attention (${bad.map(b => b.name.split(",")[0]).slice(0, 3).join(", ")}${bad.length > 3 ? "…" : ""})` : ""}. Send the texts below the table.`);
+    showToast(`Proposed ${ok} interview${ok === 1 ? "" : "s"}${bad.length ? `; ${bad.length} need attention (${bad.map(b => b.name.split(",")[0]).slice(0, 3).join(", ")}${bad.length > 3 ? "…" : ""})` : ""}.`);
+    if (ok) { await load(); setTexting({}); }
   });
 
   const onSheet = async (file) => {
@@ -229,7 +239,7 @@ export default function YouthInterviews({ api, user }) {
 
       {(textQueue.length > 0 || updates.length > 0) && (
         <div className="yi-strip">
-          {textQueue.length > 0 && <button className="btn btn-outline" onClick={() => document.getElementById("yi-texts")?.scrollIntoView({ behavior: "smooth" })}>✉ {textQueue.length} text{textQueue.length === 1 ? "" : "s"} to send ↓</button>}
+          {textQueue.length > 0 && <button className="btn btn-outline" onClick={() => setTexting({})}>✉ {textQueue.length} text{textQueue.length === 1 ? "" : "s"} to send</button>}
           {updates.length > 0 && <button className="btn btn-ghost" onClick={() => document.getElementById("yi-updates")?.scrollIntoView({ behavior: "smooth" })}>{updates.length} contact update{updates.length === 1 ? "" : "s"} to enter in LCR ↓</button>}
         </div>
       )}
@@ -272,35 +282,14 @@ export default function YouthInterviews({ api, user }) {
                     edit: () => setEditing(y),
                     schedule: () => setScheduling({ youth: y }),
                     reschedule: () => setScheduling({ youth: y, appt: live, type: live.type }),
-                    confirm: () => act(`cf-${live.id}`, () => post(`/appointments/${live.id}/confirm`), "Confirmed and invites sent"),
-                    cancel: () => { if (window.confirm(`Cancel ${y.firstName}'s ${TYPE[live.type].toLowerCase()} interview on ${fmtWhen(live.start)}?${live.status === "confirmed" ? " The family and interviewer will be told." : ""}`)) act(`x-${live.id}`, () => post(`/appointments/${live.id}/cancel`, {}), "Cancelled"); },
+                    confirm: () => act(`cf-${live.id}`, async () => thenText(await post(`/appointments/${live.id}/confirm`)), "Confirmed and invites sent"),
+                    cancel: () => { if (window.confirm(`Cancel ${y.firstName}'s ${TYPE[live.type].toLowerCase()} interview on ${fmtWhen(live.start)}?${live.status === "confirmed" ? " The family and interviewer will be told." : ""}`)) act(`x-${live.id}`, async () => thenText(await post(`/appointments/${live.id}/cancel`, {})), "Cancelled"); },
                     missed: () => act(`o-${recent.id}`, () => post(`/appointments/${recent.id}/outcome`, { outcome: "missed" }), "Marked as not held"),
                   }} />;
                 })}
                 {!rows.length && <tr><td colSpan={cols.length} style={{ textAlign: "center", color: "var(--text-muted)", padding: 24 }}>No one matches.</td></tr>}
               </tbody>
             </table>
-          </div>
-        </div>
-      )}
-
-      {/* Texts to send */}
-      {textQueue.length > 0 && (
-        <div id="yi-texts" className="panel yi-panel yi-texts">
-          <div className="panel-header"><div className="panel-title">Texts to send <span className="badge yi-badge">{textQueue.length}</span></div></div>
-          <div className="panel-body">
-            <div className="yi-help">{isMacComputer() ? <>Click <b>Text</b> — it copies the note and opens Messages to that person. Paste it (⌘V) and send. It's checked off when you click it.</> : <>Tap <b>Text</b> on your phone — it opens Messages with the note filled in, sent from your own number (no texting service needed). It's checked off when you tap it.</>}</div>
-            {textQueue.map(t => (
-              <div key={t.id} className="yi-line">
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div><b>{t.name}</b> <span className="yi-muted">· {t.key === "youth" ? "youth" : t.key} · {t.kind === "invite" ? "invite" : t.kind === "confirm" ? "confirmation" : "cancellation"}{t.emailed ? " · also emailed" : ""}</span></div>
-                  <div className="yi-muted yi-clip">{t.body}</div>
-                </div>
-                <a className="btn btn-gold" href={textHref(t.phone, t.body)} onClick={e => sendText(e, t)}>Text</a>
-                <button className="btn btn-ghost" onClick={() => { navigator.clipboard?.writeText(t.body); showToast("Copied"); }}>Copy</button>
-                <button className="btn btn-ghost" disabled={busy === `t-${t.id}`} onClick={() => markText(t)}>Skip</button>
-              </div>
-            ))}
           </div>
         </div>
       )}
@@ -322,7 +311,8 @@ export default function YouthInterviews({ api, user }) {
 
       {editing && <EditModal y={editing} adults={data.adults} settings={data.settings} busy={busy === "edit"} onClose={() => setEditing(null)}
         onSave={(patch) => act("edit", async () => { await call(`/youth/${editing.id}`, { method: "PATCH", body: JSON.stringify(patch) }); setEditing(null); }, "Saved")} />}
-      {scheduling && <ScheduleModal s={scheduling} call={call} post={post} onClose={() => setScheduling(null)} onDone={(msg) => { setScheduling(null); showToast(msg); load(); }} />}
+      {scheduling && <ScheduleModal s={scheduling} call={call} post={post} onClose={() => setScheduling(null)} onDone={(msg, r) => { setScheduling(null); showToast(msg); thenText(r); }} />}
+      {texting && <TextsModal texts={allTexts} apptId={texting.apptId} busy={busy} onSend={sendText} onMark={markText} showToast={showToast} onAll={() => setTexting({})} onClose={() => setTexting(null)} />}
       {settingsOpen && <SettingsModal settings={data.settings} interviewers={data.interviewers} onClose={() => setSettingsOpen(false)}
         onSave={(b) => act("settings", async () => { await call("/settings", { method: "PUT", body: JSON.stringify(b) }); setSettingsOpen(false); }, "Settings saved")} />}
       {importing && <ImportModal imp={importing} onClose={() => setImporting(null)} onPick={() => sheetRef.current?.click()}
@@ -434,6 +424,44 @@ function Modal({ title, onClose, children, wide }) {
 }
 const Field = ({ label, children, hint }) => <label className="field yi-field"><span className="label">{label}</span>{children}{hint && <span className="yi-muted" style={{ fontSize: 10 }}>{hint}</span>}</label>;
 
+// Lists texts to send. Ones handled while it's open stay, so a miss can be redone.
+function TextsModal({ texts, apptId, busy, onSend, onMark, onAll, onClose, showToast }) {
+  const [handled, setHandled] = useState(() => new Set());
+  const touch = (t) => setHandled(s => new Set(s).add(t.id));
+  const shown = texts.filter(t => (!apptId || t.appt.id === apptId) && (!t.sentAt || handled.has(t.id)));
+  const left = shown.filter(t => !t.sentAt).length;
+  const more = apptId ? texts.filter(t => !t.sentAt && t.appt.id !== apptId).length : 0;
+  const help = isMacComputer() ? "Click Text: it copies the note and opens Messages to that person. Paste it (⌘V) and send."
+    : isComputer() ? "Click Text: it opens your computer's texting app (Phone Link on Windows) and copies the note, so you can paste it (Ctrl+V) if it isn't filled in. If nothing opens, text from your phone instead."
+    : "Tap Text: it opens Messages with the note filled in, sent from your own number.";
+  return (
+    <Modal title={left ? `Texts to send (${left})` : "Texts to send — all done"} onClose={onClose} wide>
+      <div className="yi-help">{help}</div>
+      {!shown.length && <div className="yi-muted">No texts waiting.</div>}
+      {shown.map(t => (
+        <div key={t.id} className="yi-line">
+          <div className="yi-who">
+            <div><b>{t.name}</b> <span className="yi-muted">· {t.key} · {t.kind === "invite" ? "invite" : t.kind === "confirm" ? "confirmation" : "cancellation"} · {t.phone}{t.emailed ? " · also emailed" : ""}</span></div>
+            <div className="yi-muted">{t.body}</div>
+          </div>
+          {t.sentAt ? (<>
+            <span className="yi-chip ok">✓ Checked off</span>
+            <button className="btn btn-ghost" disabled={busy === `t-${t.id}`} onClick={() => onMark(t, false)}>Undo</button>
+          </>) : (<>
+            <a className="btn btn-gold" href={textHref(t.phone, t.body)} onClick={e => { touch(t); onSend(e, t); }}>Text</a>
+            <button className="btn btn-ghost" onClick={async () => { try { await navigator.clipboard.writeText(t.body); showToast("Copied"); } catch { showToast("Couldn't copy — select the message and copy it"); } }}>Copy</button>
+            <button className="btn btn-ghost" disabled={busy === `t-${t.id}`} onClick={() => { touch(t); onMark(t); }}>Skip</button>
+          </>)}
+        </div>
+      ))}
+      <div className="yi-modal-actions">
+        {more > 0 && <button className="btn btn-ghost" onClick={onAll}>Show {more} more for other families</button>}
+        <button className="btn btn-outline" onClick={onClose}>{left ? "Later" : "Done"}</button>
+      </div>
+    </Modal>
+  );
+}
+
 function ScheduleModal({ s, call, post, onClose, onDone }) {
   const { youth: y, appt } = s;
   const [type, setType] = useState(s.type || y.next.type);
@@ -462,12 +490,12 @@ function ScheduleModal({ s, call, post, onClose, onDone }) {
     setBusy(true); setErr(null);
     try {
       if (appt) {
-        await post(`/appointments/${appt.id}/reschedule`, { start: chosen.start, force });
-        onDone(`Moved to ${fmtWhen(chosen.start)}${appt.status === "confirmed" ? " — updated invites sent" : " — new invite sent"}`);
+        const r = await post(`/appointments/${appt.id}/reschedule`, { start: chosen.start, force });
+        onDone(`Moved to ${fmtWhen(chosen.start)}${appt.status === "confirmed" ? " — updated invites sent" : " — new invite sent"}`, r);
       } else {
         const r = await post(`/youth/${y.id}/propose`, { type, interviewerId: chosen.interviewerId, start: chosen.start, notify, force });
         const emails = (r.appointment.emails || []).filter(e => e.ok).length;
-        onDone(`Proposed ${fmtWhen(chosen.start)}. ${emails ? `${emails} email${emails > 1 ? "s" : ""} sent. ` : ""}${r.appointment.outbox.length ? "Texts are ready to send below the table." : ""}`);
+        onDone(`Proposed ${fmtWhen(chosen.start)}. ${emails ? `${emails} email${emails > 1 ? "s" : ""} sent. ` : ""}${r.appointment.outbox.length ? "Now send the texts." : ""}`, r);
       }
     } catch (e) {
       if (e.body?.conflict && window.confirm(`${e.message} Book it anyway?`)) { setBusy(false); return submit(true); }
@@ -526,6 +554,7 @@ function ScheduleModal({ s, call, post, onClose, onDone }) {
           ))}
           {unreachable.length > 0 && <div className="yi-muted" style={{ marginTop: 6 }}>No phone or email for {unreachable.map(r => r[1]).join(", ")} — add one in the youth's details, or they'll only hear about it from someone else.</div>}
           <div className="yi-muted" style={{ marginTop: 6 }}>★ = right next to another appointment. Parents are always included unless you uncheck them.</div>
+          <div className="yi-muted" style={{ marginTop: 6 }}>Emails go out when you click Send invite. Texts come up next, for you to send.</div>
         </>
       )}
       <div className="yi-modal-actions">
@@ -714,13 +743,12 @@ const CSS = `
   .youth-iv .yi-meta { font-size: 11px; color: var(--text-muted); letter-spacing: 0.04em; }
   .youth-iv .yi-banner { border: 1px solid var(--gold-dim); background: var(--gold-glow); color: var(--text); border-radius: var(--radius-lg); padding: 10px 14px; font-size: 12px; margin-bottom: 14px; line-height: 1.6; }
   .youth-iv .yi-panel { margin-bottom: 16px; }
-  .youth-iv .yi-texts { border-color: var(--gold-dim); }
   .youth-iv .yi-badge { background: var(--gold-glow); color: var(--gold); margin-left: 8px; }
   .youth-iv .yi-help { font-size: 11px; color: var(--text-muted); margin-bottom: 10px; }
   .youth-iv .yi-line { display: flex; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 12px; flex-wrap: wrap; }
+  .youth-iv .yi-who { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
   .youth-iv .yi-line:last-child { border-bottom: 0; }
   .youth-iv .yi-muted { color: var(--text-muted); font-size: 11px; }
-  .youth-iv .yi-clip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
   .youth-iv .yi-upd { color: var(--gold); font-weight: 600; }
   .youth-iv .yi-over { color: var(--danger); font-size: 11px; font-weight: 600; }
   .youth-iv .yi-chip { display: inline-block; margin-left: 6px; font-size: 9px; letter-spacing: 0.06em; text-transform: uppercase; padding: 1px 6px; border-radius: 2px; border: 1px solid var(--border2); color: var(--text-muted); white-space: nowrap; }

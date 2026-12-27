@@ -11,8 +11,9 @@ test("a Mac opens Messages, not FaceTime", () => {
   assert.ok(isMacComputer(mac));
   for (const p of ["(801) 555-0100", "1-801-555-0100", "+1 801 555 0100"]) assert.equal(textHref(p, "Hi", mac), "imessage:+18015550100");
 });
-test("iPhone, iPad and Windows keep the sms link with the message filled in", () => {
-  for (const nav of [iphone, ipad, windows]) assert.equal(textHref("801-555-0100", "Hi & bye", nav), "sms:8015550100?&body=Hi%20%26%20bye");
+test("iPhone and iPad keep the sms link with the message filled in", () => {
+  for (const nav of [iphone, ipad]) assert.equal(textHref("801-555-0100", "Hi & bye", nav), "sms:8015550100?&body=Hi%20%26%20bye");
   assert.equal(textHref("801-555-0100", "", iphone), "sms:8015550100");
 });
 test("call links", () => assert.equal(callHref("(801) 555-0100"), "tel:8015550100"));
+test("Windows gets the standard sms link", () => assert.equal(textHref("801-555-0100", "Hi & bye", windows), "sms:8015550100?body=Hi%20%26%20bye"));
