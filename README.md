@@ -47,6 +47,10 @@ youth — everyone from January of the year they turn 12 through age 18.
 - Classes: turning 12–13 Deacon / Gatherers of Light, 14–15 Teacher /
   Messengers of Hope, 16+ Priest / Builders of Faith. A young man whose
   recorded office is behind his age shows "To Teacher" etc.
+- The **gender** and **class** dropdowns above the table work together with the
+  other filters. Class goes by the Class Advancement column: a deacon who is
+  ready to be a teacher is under Deacon. With no office recorded, it goes by age.
+  *Schedule all due* only covers the gender and class picked.
 - Slots are 15 minutes inside office hours (Settings; defaults: bishop Tuesday
   6–9 PM and Sunday after church–3:30 PM, counselors Sunday after church–3:30
   PM). "After church" = the end of the event called Church that Sunday, else

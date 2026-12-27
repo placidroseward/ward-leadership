@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { textHref, callHref, isMacComputer, isComputer } from "../lib/phoneLinks.js";
 import { currentTexts } from "../lib/textQueue.js";
+import { OFFICES, YW_CLASSES, CLASS_LABELS, matchesGroup } from "../lib/youthInterviews.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 const TZ = "America/Denver";
@@ -44,7 +45,7 @@ function loadGroups() {
 }
 const FILTERS = [
   { id: "all", label: "All youth" }, { id: "due", label: "Due soon" }, { id: "overdue", label: "Overdue" },
-  { id: "ym", label: "Young men" }, { id: "yw", label: "Young women" }, { id: "bishop", label: "Inactive / unbaptized" },
+  { id: "bishop", label: "Inactive / unbaptized" },
   { id: "tr", label: "Recommend expiring" }, { id: "adv", label: "Ready to advance" }, { id: "updated", label: "Info updated" }, { id: "left", label: "Left program" },
 ];
 
@@ -55,6 +56,8 @@ export default function YouthInterviews({ api, user }) {
   const [toast, setToast] = useState(null);
   const [busy, setBusy] = useState(null);
   const [filter, setFilter] = useState("all");
+  const [gender, setGender] = useState("");       // "" | "M" | "F"
+  const [classKey, setClassKey] = useState("");   // "" | an office or class
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState({ key: "name", dir: "asc" });
   const [editing, setEditing] = useState(null);      // youth row
@@ -91,14 +94,19 @@ export default function YouthInterviews({ api, user }) {
   }, [today, data?.settings?.dueSoonDays]);
 
   const youth = data?.youth || [];
+  // Gender and class narrow everything above the table: rows, counts and "Schedule all due".
+  const narrowed = !!(gender || classKey);
+  const group = useMemo(() => (data?.youth || []).filter(y => matchesGroup(y, { gender, classKey })), [data, gender, classKey]);
+  const pickGender = (g) => {
+    setGender(g);
+    if ((g === "M" && YW_CLASSES.includes(classKey)) || (g === "F" && OFFICES.includes(classKey))) setClassKey("");
+  };
   const isDue = (y) => !y.leftProgram && !y.next.scheduled && y.next.due <= dueHorizon;
   const matches = useCallback((y, f) => {
     if (f === "left") return y.leftProgram;
     if (y.leftProgram && f !== "all") return false;
     if (f === "due") return isDue(y);
     if (f === "overdue") return y.next.overdue;
-    if (f === "ym") return y.gender === "M";
-    if (f === "yw") return y.gender === "F";
     if (f === "bishop") return y.bishopOnly;
     if (f === "tr") return ["expired", "expiring"].includes(y.temple.status);
     if (f === "adv") return !!y.advancement.due;
@@ -133,12 +141,12 @@ export default function YouthInterviews({ api, user }) {
       if (k === "age") return y.age ?? -1;
       return String(y[k] ?? "").toLowerCase();
     };
-    return youth.filter(y => matches(y, filter) && (!q || `${y.name} ${y.fullName} ${y.dad.name} ${y.mom.name}`.toLowerCase().includes(q)))
+    return group.filter(y => matches(y, filter) && (!q || `${y.name} ${y.fullName} ${y.dad.name} ${y.mom.name}`.toLowerCase().includes(q)))
       .sort((a, b) => { const va = val(a), vb = val(b); if (va === vb) return a.name.localeCompare(b.name); return (va < vb ? -1 : 1) * (sort.dir === "asc" ? 1 : -1); });
-  }, [youth, filter, search, sort, matches, liveOf]);
-  const counts = useMemo(() => Object.fromEntries(FILTERS.map(f => [f.id, youth.filter(y => matches(y, f.id)).length])), [youth, matches]);
+  }, [group, filter, search, sort, matches, liveOf]);
+  const counts = useMemo(() => Object.fromEntries(FILTERS.map(f => [f.id, group.filter(y => matches(y, f.id)).length])), [group, matches]);
 
-  const dueList = youth.filter(isDue);
+  const dueList = group.filter(isDue);
   const updates = youth.flatMap(y => y.updates.filter(u => !u.entered).map(u => ({ ...u, youth: y })));
 
   // ─── Actions ────────────────────────────────────────────────────────────────
@@ -166,7 +174,7 @@ export default function YouthInterviews({ api, user }) {
     if (a && currentTexts([a]).some(t => !t.sentAt)) setTexting({ apptId: a.id });
   };
   const proposeAll = () => act("bulk", async () => {
-    const r = await post("/propose-due", {});
+    const r = await post("/propose-due", narrowed ? { ids: dueList.map(y => y.id) } : {});
     const ok = r.results.filter(x => x.ok).length, bad = r.results.filter(x => !x.ok);
     showToast(`Proposed ${ok} interview${ok === 1 ? "" : "s"}${bad.length ? `; ${bad.length} need attention (${bad.map(b => b.name.split(",")[0]).slice(0, 3).join(", ")}${bad.length > 3 ? "…" : ""})` : ""}.`);
     if (ok) { await load(); setTexting({}); }
@@ -256,11 +264,22 @@ export default function YouthInterviews({ api, user }) {
                 </button>
               ))}
             </div>
+            <div className="yi-picks">
+              <select className={`input ${gender ? "on" : ""}`} aria-label="Gender" value={gender} onChange={e => pickGender(e.target.value)}>
+                <option value="">All genders</option><option value="M">Young men</option><option value="F">Young women</option>
+              </select>
+              <select className={`input ${classKey ? "on" : ""}`} aria-label="Class advancement" value={classKey} onChange={e => setClassKey(e.target.value)}>
+                <option value="">All classes</option>
+                {gender !== "F" && <optgroup label="Young men">{OFFICES.map(k => <option key={k} value={k}>{CLASS_LABELS[k]}</option>)}</optgroup>}
+                {gender !== "M" && <optgroup label="Young women">{YW_CLASSES.map(k => <option key={k} value={k}>{CLASS_LABELS[k]}</option>)}</optgroup>}
+              </select>
+              {narrowed && <button className="btn btn-ghost" onClick={() => { setGender(""); setClassKey(""); }}>Clear</button>}
+            </div>
             <div className="yi-tools">
               <input className="input yi-search" type="search" placeholder="Search youth or parent…" value={search} onChange={e => setSearch(e.target.value)} />
               <button className={`btn ${colsOpen ? "btn-outline" : "btn-ghost"}`} onClick={() => setColsOpen(o => !o)}>Columns</button>
-              {dueList.length > 0 && <button className="btn btn-gold" disabled={busy === "bulk"} title={`Everyone due in the next ${data.settings.dueSoonDays} days with nothing scheduled`} onClick={() => { if (window.confirm(`Propose the best open time for all ${dueList.length} youth due in the next ${data.settings.dueSoonDays} days? Each gets a tentative hold on the calendar, emails go out now, and texts are queued for you to send.`)) proposeAll(); }}>
-                {busy === "bulk" ? <span className="spinner" /> : null} Schedule all due ({dueList.length})
+              {dueList.length > 0 && <button className="btn btn-gold" disabled={busy === "bulk"} title={`${narrowed ? "Youth in this gender/class" : "Everyone"} due in the next ${data.settings.dueSoonDays} days with nothing scheduled`} onClick={() => { if (window.confirm(`Propose the best open time for ${narrowed ? "the" : "all"} ${dueList.length} youth ${narrowed ? "in this gender/class " : ""}due in the next ${data.settings.dueSoonDays} days? Each gets a tentative hold on the calendar, emails go out now, and texts are queued for you to send.`)) proposeAll(); }}>
+                {busy === "bulk" ? <span className="spinner" /> : null} {narrowed ? "Schedule these due" : "Schedule all due"} ({dueList.length})
               </button>}
             </div>
             {colsOpen && (
@@ -784,6 +803,9 @@ const CSS = `
   .youth-iv .yi-toolbar { padding: 12px 14px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
   .youth-iv .yi-filters { display: flex; gap: 4px; flex-wrap: wrap; }
   .youth-iv .yi-filter { padding: 4px 10px; font-size: 10px; white-space: nowrap; }
+  .youth-iv .yi-picks { display: flex; gap: 8px; align-items: center; }
+  .youth-iv .yi-picks .input { width: auto; min-width: 0; max-width: 200px; }
+  .youth-iv .yi-picks .input.on { color: var(--gold); border-color: var(--gold-dim); }
   .youth-iv .yi-tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .youth-iv .yi-search { max-width: 260px; }
   .youth-iv .yi-cols { display: flex; gap: 4px 16px; flex-wrap: wrap; }
@@ -832,6 +854,7 @@ const CSS = `
     .youth-iv .yi-filters { flex-wrap: nowrap; overflow-x: auto; margin: 0 -10px; padding: 0 10px 2px; scrollbar-width: none; }
     .youth-iv .yi-filters::-webkit-scrollbar { display: none; }
     .youth-iv .yi-filter { padding: 7px 12px; font-size: 11px; }
+    .youth-iv .yi-picks .input { flex: 1 1 0; max-width: none; font-size: 16px; }
     .youth-iv .yi-tools { display: grid; grid-template-columns: 1fr auto; }
     .youth-iv .yi-search { max-width: none; width: 100%; font-size: 16px; }
     .youth-iv .yi-tools .btn-gold { grid-column: 1 / -1; padding: 10px; }

@@ -116,8 +116,9 @@ export function classKeyFor(gender, level) {
 }
 
 // What the Class Advancement column shows.
-//   { classKey, label, due } — due is e.g. "Teacher" when a young man is old
-//   enough for the next office but it isn't recorded yet.
+//   { classKey, shownKey, label, due } — due is e.g. "Teacher" when a young man
+//   is old enough for the next office but it isn't recorded yet. shownKey is the
+//   office he holds, which can be behind classKey (the one for his age).
 export function advancement({ gender, level, baptized, recordedOffice }) {
   const classKey = classKeyFor(gender, level);
   if (!classKey) return { classKey: null, label: "", due: null };
@@ -125,8 +126,16 @@ export function advancement({ gender, level, baptized, recordedOffice }) {
   if (!baptized) return { classKey, label: `${OFFICE_NAMES[classKey]}s quorum age`, due: null, note: "Not baptized" };
   const have = OFFICES.indexOf(recordedOffice || "");
   if (have < 0) return { classKey, label: `Office not recorded (${OFFICE_NAMES[classKey]} age)`, due: null, unknown: true };
-  if (have < level) return { classKey, label: OFFICE_NAMES[OFFICES[have]], due: OFFICE_NAMES[OFFICES[have + 1]] };
-  return { classKey, label: OFFICE_NAMES[OFFICES[have]], due: null };
+  if (have < level) return { classKey, shownKey: OFFICES[have], label: OFFICE_NAMES[OFFICES[have]], due: OFFICE_NAMES[OFFICES[have + 1]] };
+  return { classKey, shownKey: OFFICES[have], label: OFFICE_NAMES[OFFICES[have]], due: null };
+}
+
+// The gender and class dropdowns above the table; "" means everyone. Class
+// goes by what the Class Advancement column shows: the office a young man
+// holds, or the one for his age when none is recorded.
+export function matchesGroup(row, { gender = "", classKey = "" } = {}) {
+  if (gender && row.gender !== gender) return false;
+  return !classKey || (row.advancement.shownKey || row.advancement.classKey) === classKey;
 }
 
 export function statusLabel(status, baptized) {
