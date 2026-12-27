@@ -29,6 +29,19 @@ test("classes follow the year someone turns 12 / 14 / 16", () => {
   assert.equal(Y.advancement({ gender: "M", level: 2, baptized: false, recordedOffice: "" }).due, null, "unbaptized: no ordination due");
 });
 
+test("gender and class filters follow the Class Advancement column", () => {
+  const row = (gender, level, recordedOffice, baptized = true) => ({ gender, advancement: Y.advancement({ gender, level, baptized, recordedOffice }) });
+  const behind = row("M", 1, "deacon"), teacher = row("M", 1, "teacher"), unrecorded = row("M", 1, ""), unbaptized = row("M", 1, "", false), messenger = row("F", 1);
+  const all = [behind, teacher, unrecorded, unbaptized, messenger];
+  const pick = (f) => all.filter(r => Y.matchesGroup(r, f));
+  assert.deepEqual(pick({}), all);
+  assert.deepEqual(pick({ gender: "F" }), [messenger]);
+  assert.deepEqual(pick({ classKey: "deacon" }), [behind], "holds Deacon, even though old enough for Teacher");
+  assert.deepEqual(pick({ classKey: "teacher" }), [teacher, unrecorded, unbaptized]);
+  assert.deepEqual(pick({ gender: "F", classKey: "messengers" }), [messenger]);
+  assert.deepEqual(pick({ gender: "M", classKey: "messengers" }), []);
+});
+
 test("annual and semi-annual alternate every 6 months, from the scheduled date", () => {
   const n = Y.nextInterview({ lastAnnual: "2026-06-07" }, [], "2026-09-01");
   assert.deepEqual([n.type, n.due], ["semi", "2026-12-07"]);
