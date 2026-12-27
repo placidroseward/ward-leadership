@@ -10,6 +10,9 @@ export function isMacComputer(nav = globalThis.navigator) {
   return /Macintosh/.test(nav?.userAgent || "") && !(nav.maxTouchPoints > 1);
 }
 
+export const isWindows = (nav = globalThis.navigator) => /Windows NT/.test(nav?.userAgent || "");
+export const isComputer = (nav = globalThis.navigator) => isMacComputer(nav) || isWindows(nav);
+
 function withCountryCode(phone) {
   const n = cleanPhone(phone);
   if (n.startsWith("+")) return n;
@@ -19,6 +22,7 @@ function withCountryCode(phone) {
 
 export function textHref(phone, body = "", nav = globalThis.navigator) {
   if (isMacComputer(nav)) return `imessage:${withCountryCode(phone)}`;
-  return `sms:${cleanPhone(phone)}${body ? `?&body=${encodeURIComponent(body)}` : ""}`;
+  // iPhones and Android need the odd "?&body="; Windows gets the standard "?body=".
+  return `sms:${cleanPhone(phone)}${body ? `${isWindows(nav) ? "?" : "?&"}body=${encodeURIComponent(body)}` : ""}`;
 }
 export const callHref = (phone) => `tel:${cleanPhone(phone)}`;
