@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import SpeakerSuggestions from "./SpeakerSuggestions.jsx";
+import { textHref, callHref } from "../lib/phoneLinks.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
@@ -30,8 +31,6 @@ function upcomingSundays(n = 6) {
   d.setDate(d.getDate() + ((7 - d.getDay()) % 7));
   return Array.from({ length: n }, (_, i) => { const x = new Date(d); x.setDate(d.getDate() + i * 7); return localISO(x); });
 }
-const smsHref = (phone) => `sms:${String(phone || "").replace(/[^\d+]/g, "")}`;
-const telHref = (phone) => `tel:${String(phone || "").replace(/[^\d+]/g, "")}`;
 
 const COLS = [
   { key: "name", label: "Name" },
@@ -495,7 +494,7 @@ function Person({ p, slot, busy, onAccept, onDecline, onUnable, onDefer, sheetCo
         </div>
         <div style={{ fontSize: 11, color: "var(--text-dim)" }}>{p.reason}</div>
         <div style={{ fontSize: 11, marginTop: 2 }}>
-          {p.phone ? <><a className="pl-link" href={smsHref(p.phone)}>✉ Text {p.phone}</a> · <a className="pl-link" href={telHref(p.phone)}>Call</a></> : <span style={{ color: "var(--text-muted)" }}>No phone listed{p.email ? <> · <a className="pl-link" href={`mailto:${p.email}`}>{p.email}</a></> : ""}</span>}
+          {p.phone ? <><a className="pl-link" href={textHref(p.phone)}>✉ Text {p.phone}</a> · <a className="pl-link" href={callHref(p.phone)}>Call</a></> : <span style={{ color: "var(--text-muted)" }}>No phone listed{p.email ? <> · <a className="pl-link" href={`mailto:${p.email}`}>{p.email}</a></> : ""}</span>}
         </div>
       </div>
       {onAccept && (
@@ -661,7 +660,7 @@ function MemberRow({ m, open, onToggle, onUnable, busy, onPatch, onDefer, onEndD
         <td>{m.gender}</td>
         <td>{m.age ?? ""}</td>
         <td>{fmtDate(m.birthDate)}</td>
-        <td>{m.phone ? <a className="pl-link" href={smsHref(m.phone)}>{m.phone}</a> : ""}</td>
+        <td>{m.phone ? <a className="pl-link" href={textHref(m.phone)}>{m.phone}</a> : ""}</td>
         <td>{m.email ? <a className="pl-link" href={`mailto:${m.email}`}>{m.email}</a> : ""}</td>
         <td style={{ whiteSpace: "normal", minWidth: 160 }}>
           <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>

@@ -1,8 +1,8 @@
 import { useState, useEffect, useCallback } from "react";
 import { joinSpeaker, splitSpeaker } from "../lib/sacramentProgram.js";
+import { textHref, callHref } from "../lib/phoneLinks.js";
 
 const SLOT_COL = { 1: "Speaker1", 2: "Speaker2", 3: "Speaker 3" };
-const digits = (p) => String(p || "").replace(/[^\d+]/g, "");
 
 // Who to ask to speak on one Sunday: a youth, then two adults.
 //   onAssign(slot, value): the planner saves through its own queue; without it
@@ -54,7 +54,7 @@ export default function SpeakerSuggestions({ api, sunday, canEdit, onAssign, onC
       <div style={{ flex: "1 1 200px", minWidth: 0 }}>
         <div style={{ fontSize: 13, color: "var(--text)" }}>{p.name} <span style={{ color: "var(--text-dim)", fontSize: 11 }}>{p.gender}{p.age != null ? ` · ${p.age}` : ""}</span></div>
         <div style={{ fontSize: 11, color: "var(--text-dim)" }}>{p.reason}</div>
-        {p.phone && <div style={{ fontSize: 11 }}><a style={{ color: "var(--gold)" }} href={`sms:${digits(p.phone)}`}>Text {p.phone}</a> · <a style={{ color: "var(--gold)" }} href={`tel:${digits(p.phone)}`}>Call</a></div>}
+        {p.phone && <div style={{ fontSize: 11 }}><a style={{ color: "var(--gold)" }} href={textHref(p.phone)}>Text {p.phone}</a> · <a style={{ color: "var(--gold)" }} href={callHref(p.phone)}>Call</a></div>}
       </div>
       {canEdit && (
         <div className="ss-actions">

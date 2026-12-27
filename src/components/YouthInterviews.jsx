@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { textHref, callHref, isMacComputer } from "../lib/phoneLinks.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 const TZ = "America/Denver";
@@ -13,7 +14,6 @@ function fmtDate(iso) {
 const fmtMonth = (iso) => { if (!iso) return ""; const [y, m] = iso.split("-").map(Number); return `${MON[m - 1]} ${y}`; };
 const fmtWhen = (iso) => new Date(iso).toLocaleString("en-US", { timeZone: TZ, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const todayISO = () => new Date().toLocaleDateString("en-CA", { timeZone: TZ });
-const smsHref = (phone, body) => `sms:${String(phone || "").replace(/[^\d+]/g, "")}?&body=${encodeURIComponent(body)}`;
 const TYPE = { annual: "Annual", semi: "Semi-annual" };
 const STATUS_NAMES = { proposed: "Waiting on family", confirmed: "Confirmed", needs_attention: "Needs a new time", declined: "Declined", cancelled: "Cancelled", expired: "No answer", completed: "Held", missed: "Missed" };
 const UPDATE_NAMES = { youthEmail: "Youth email", youthPhone: "Youth phone", dadEmail: "Dad email", dadPhone: "Dad phone", momEmail: "Mom email", momPhone: "Mom phone" };
@@ -144,6 +144,17 @@ export default function YouthInterviews({ api, user }) {
     setBusy(null);
   };
   const markText = (t, sent = true) => act(`t-${t.id}`, () => post(`/appointments/${t.appt.id}/texts/${t.id}/sent`, { sent }));
+  // Phones fill the message in themselves. On a Mac, copy it first so it can be pasted into Messages.
+  const sendText = async (e, t) => {
+    if (!isMacComputer()) { setTimeout(() => markText(t), 400); return; }
+    e.preventDefault();
+    let copied = true;
+    try { await navigator.clipboard.writeText(t.body); } catch { copied = false; }
+    window.location.href = textHref(t.phone, t.body);
+    if (!copied) return showToast("Couldn't copy the message — use Copy, then paste it into Messages");
+    showToast("Message copied — paste it into Messages (⌘V)");
+    setTimeout(() => markText(t), 400);
+  };
   const proposeAll = () => act("bulk", async () => {
     const r = await post("/propose-due", {});
     const ok = r.results.filter(x => x.ok).length, bad = r.results.filter(x => !x.ok);
@@ -278,14 +289,14 @@ export default function YouthInterviews({ api, user }) {
         <div id="yi-texts" className="panel yi-panel yi-texts">
           <div className="panel-header"><div className="panel-title">Texts to send <span className="badge yi-badge">{textQueue.length}</span></div></div>
           <div className="panel-body">
-            <div className="yi-help">Tap <b>Text</b> on your phone — it opens Messages with the note filled in, sent from your own number (no texting service needed). It's checked off when you tap it.</div>
+            <div className="yi-help">{isMacComputer() ? <>Click <b>Text</b> — it copies the note and opens Messages to that person. Paste it (⌘V) and send. It's checked off when you click it.</> : <>Tap <b>Text</b> on your phone — it opens Messages with the note filled in, sent from your own number (no texting service needed). It's checked off when you tap it.</>}</div>
             {textQueue.map(t => (
               <div key={t.id} className="yi-line">
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div><b>{t.name}</b> <span className="yi-muted">· {t.key === "youth" ? "youth" : t.key} · {t.kind === "invite" ? "invite" : t.kind === "confirm" ? "confirmation" : "cancellation"}{t.emailed ? " · also emailed" : ""}</span></div>
                   <div className="yi-muted yi-clip">{t.body}</div>
                 </div>
-                <a className="btn btn-gold" href={smsHref(t.phone, t.body)} onClick={() => setTimeout(() => markText(t), 400)}>Text</a>
+                <a className="btn btn-gold" href={textHref(t.phone, t.body)} onClick={e => sendText(e, t)}>Text</a>
                 <button className="btn btn-ghost" onClick={() => { navigator.clipboard?.writeText(t.body); showToast("Copied"); }}>Copy</button>
                 <button className="btn btn-ghost" disabled={busy === `t-${t.id}`} onClick={() => markText(t)}>Skip</button>
               </div>
@@ -377,6 +388,7 @@ function NextCell({ y, live, recent, busy, on }) {
     </div>
   );
 }
+const Phone = ({ n }) => <>{n}<div><a className="yi-link" href={textHref(n)}>Text</a> · <a className="yi-link" href={callHref(n)}>Call</a></div></>;
 function Row({ y, hidden, live, recent, busy, on }) {
   const upd = new Set(y.updatedFields);
   const show = (k) => !hidden.has(k);
@@ -397,13 +409,13 @@ function Row({ y, hidden, live, recent, busy, on }) {
       {show("templeIssued") && <td>{fmtDate(y.temple.issued) || dash}</td>}
       {show("templeExpires") && <td>{fmtMonth(y.temple.expires) || dash}</td>}
       {show("advancement") && <td>{y.advancement.label}{y.advancement.due && <span className="yi-chip wait">To {y.advancement.due}</span>}</td>}
-      {u("youthPhone", "youthPhone", y.youthPhone && <a className="yi-tel" href={`tel:${y.youthPhone}`}>{y.youthPhone}</a>)}
+      {u("youthPhone", "youthPhone", y.youthPhone && <Phone n={y.youthPhone} />)}
       {u("youthEmail", "youthEmail", y.youthEmail)}
       {show("dadName") && <td>{y.dad.name || dash}{guess(y.dad)}</td>}
-      {u("dadPhone", "dadPhone", y.dad.phone && <a className="yi-tel" href={`tel:${y.dad.phone}`}>{y.dad.phone}</a>)}
+      {u("dadPhone", "dadPhone", y.dad.phone && <Phone n={y.dad.phone} />)}
       {u("dadEmail", "dadEmail", y.dad.email)}
       {show("momName") && <td>{y.mom.name || dash}{guess(y.mom)}</td>}
-      {u("momPhone", "momPhone", y.mom.phone && <a className="yi-tel" href={`tel:${y.mom.phone}`}>{y.mom.phone}</a>)}
+      {u("momPhone", "momPhone", y.mom.phone && <Phone n={y.mom.phone} />)}
       {u("momEmail", "momEmail", y.mom.email)}
     </tr>
   );
@@ -742,7 +754,6 @@ const CSS = `
   .youth-iv .yi-acts .btn { padding: 4px 10px; font-size: 10px; }
   .youth-iv .yi-note { white-space: normal; max-width: 240px; }
   .youth-iv .yi-link { background: none; border: 0; padding: 0; color: var(--gold); font: inherit; cursor: pointer; text-decoration: underline; }
-  .youth-iv .yi-tel { color: inherit; text-decoration: none; }
   .youth-iv .yi-strip { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
   .youth-iv .yi-name { background: none; border: 0; padding: 0; color: var(--text); font: inherit; cursor: pointer; text-decoration: underline dotted var(--text-muted); text-underline-offset: 3px; }
   .youth-iv .yi-modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.55); display: flex; align-items: flex-start; justify-content: center; padding: 40px 12px; z-index: 200; overflow-y: auto; }
