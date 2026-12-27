@@ -70,6 +70,7 @@ export default function YouthInterviews({ api, user }) {
   const cols = COLS.filter(c => !hidden.has(c.key));
   const sheetRef = useRef(null);
   const dirRef = useRef(null);
+  const tableRef = useRef(null);
 
   const showToast = (m) => { setToast(m); setTimeout(() => setToast(null), 4000); };
   const call = useCallback(async (path, opts = {}) => {
@@ -246,7 +247,7 @@ export default function YouthInterviews({ api, user }) {
 
       {/* Table */}
       {youth.length > 0 && (
-        <div className="panel">
+        <div className="panel yi-tablepanel">
           <div className="yi-toolbar">
             <div className="yi-filters">
               {FILTERS.map(f => (
@@ -269,7 +270,7 @@ export default function YouthInterviews({ api, user }) {
             )}
             <div className="yi-legend"><span className="yi-sw up" /> Updated by a family — enter in LCR</div>
           </div>
-          <div className="yi-scroll">
+          <div className="yi-scroll" ref={tableRef}>
             <table className="yi-table">
               <thead><tr>
                 {cols.map(c => <th key={c.key} onClick={() => setSort(s => ({ key: c.key, dir: s.key === c.key && s.dir === "asc" ? "desc" : "asc" }))}>{c.label}{sort.key === c.key ? (sort.dir === "asc" ? " ▲" : " ▼") : ""}</th>)}
@@ -291,6 +292,7 @@ export default function YouthInterviews({ api, user }) {
               </tbody>
             </table>
           </div>
+          <SideScroll target={tableRef} />
         </div>
       )}
 
@@ -333,6 +335,28 @@ export default function YouthInterviews({ api, user }) {
       <style>{CSS}</style>
     </div>
   );
+}
+
+// A sideways scroll bar for the table that stays at the bottom of the screen,
+// so it's reachable without going to the end of the table first.
+function SideScroll({ target }) {
+  const bar = useRef(null);
+  const [size, setSize] = useState({ content: 0, box: 0 });
+  useEffect(() => {
+    const box = target.current, b = bar.current;
+    if (!box || !b) return;
+    const measure = () => setSize({ content: box.scrollWidth, box: box.clientWidth });
+    const fromBox = () => { if (Math.abs(b.scrollLeft - box.scrollLeft) > 1) b.scrollLeft = box.scrollLeft; };
+    const fromBar = () => { if (Math.abs(b.scrollLeft - box.scrollLeft) > 1) box.scrollLeft = b.scrollLeft; };
+    const ro = new ResizeObserver(measure);
+    ro.observe(box); ro.observe(box.firstElementChild);
+    box.addEventListener("scroll", fromBox, { passive: true });
+    b.addEventListener("scroll", fromBar, { passive: true });
+    measure();
+    return () => { ro.disconnect(); box.removeEventListener("scroll", fromBox); b.removeEventListener("scroll", fromBar); };
+  }, [target]);
+  const needed = size.content > size.box + 1;
+  return <div ref={bar} className="yi-side" aria-hidden="true" style={{ width: size.box || undefined, visibility: needed ? "visible" : "hidden", height: needed ? undefined : 0 }}><div style={{ width: size.content, height: 1 }} /></div>;
 }
 
 // ─── Table row ────────────────────────────────────────────────────────────────
@@ -768,7 +792,15 @@ const CSS = `
   .youth-iv .yi-sw.up { box-shadow: inset 0 0 0 2px var(--gold); }
   .youth-iv tr.left td { color: var(--text-muted); }
   /* The table scrolls inside its own box so the header row can stay put. */
-  .youth-iv .yi-scroll { overflow: auto; max-height: calc(100vh - 170px); max-height: calc(100dvh - 170px); -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+  .youth-iv .yi-scroll { overflow: auto; max-height: calc(100vh - 170px); max-height: calc(100dvh - 170px); -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
+  /* At the end of the table, scrolling carries on down the page. */
+  .youth-iv .yi-tablepanel { overflow: clip; }
+  .youth-iv .yi-scroll::-webkit-scrollbar, .youth-iv .yi-side::-webkit-scrollbar { width: 12px; height: 14px; }
+  .youth-iv .yi-scroll::-webkit-scrollbar:horizontal { height: 0; }
+  .youth-iv .yi-scroll::-webkit-scrollbar-track, .youth-iv .yi-side::-webkit-scrollbar-track { background: var(--surface3); }
+  .youth-iv .yi-scroll::-webkit-scrollbar-thumb, .youth-iv .yi-side::-webkit-scrollbar-thumb { background: var(--text-muted); border: 3px solid var(--surface3); border-radius: 7px; }
+  .youth-iv .yi-side { position: sticky; bottom: 0; z-index: 4; overflow-x: auto; overflow-y: hidden; background: var(--surface3); }
+  @media (hover: none) and (pointer: coarse) { .youth-iv .yi-side { display: none; } }
   .youth-iv .yi-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12px; }
   .youth-iv .yi-table th { text-align: left; font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-muted); font-weight: 600; padding: 10px; border-bottom: 1px solid var(--border2); cursor: pointer; white-space: nowrap; background: var(--surface3); position: sticky; top: 0; z-index: 2; }
   .youth-iv .yi-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; white-space: nowrap; background: var(--surface); }
